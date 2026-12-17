@@ -17,6 +17,11 @@ export const YAHOO_MOCK_BASES: Record<string, number> = {
   'USDJPY=X': 150.2,
   'USDINR=X': 84.5,
   'XAUUSD=X': 2650,
+  'GC=F': 2650,
+  'SI=F': 31.5,
+  'CL=F': 72.4,
+  'BZ=F': 76.1,
+  'NG=F': 3.25,
   // a few US / world symbols with believable levels (every other catalogue symbol gets a stable made-up level, see marketBase)
   AAPL: 230,
   MSFT: 420,

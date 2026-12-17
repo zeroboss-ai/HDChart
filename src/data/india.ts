@@ -542,6 +542,7 @@ export class IndiaProvider implements MarketProvider {
     const cached = this.infoCache.get(m.id);
     if (cached) return cached;
     const ex = MARKET_EXCHANGES[m.ex];
+    const ses = m.session ?? ex.session;
     const info: SymbolInfo = {
       id: m.id,
       provider: m.ex === 'US' ? 'us' : 'world',
@@ -552,8 +553,8 @@ export class IndiaProvider implements MarketProvider {
       currency: ex.currency,
       tickSize: ex.tick,
       precision: Math.max(2, decimalsOf(ex.tick)),
-      session: ex.session,
-      tz: WORLD_SESSIONS[ex.session].tz,
+      session: ses,
+      tz: ses === 'fx24x5' ? 'UTC' : WORLD_SESSIONS[ses].tz,
       hasTrades: false,
       hasDepth: false, // the free feed has no order book
       tradesApprox: m.kind === 'stock', // volume comes with the quote, so the aggressor side can be ESTIMATED (an index has no volume)

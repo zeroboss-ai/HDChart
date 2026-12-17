@@ -122,12 +122,12 @@ describe('the built-in symbol list', () => {
       expect(ids.has(m.id), `duplicate ${m.id}`).toBe(false);
       ids.add(m.id);
       expect(m.name.length).toBeGreaterThan(1);
-      expect(m.y, m.id).toMatch(/^\^?[A-Z0-9][A-Z0-9.-]*$/);
+      expect(m.y, m.id).toMatch(/^\^?[A-Z0-9][A-Z0-9.=-]*$/);
       if (m.kind === 'stock') expect(m.y).toBe(`${m.ticker}${MARKET_EXCHANGES[m.ex].suffix}`);
     }
   });
   it('covers the markets that were asked for', () => {
-    const count = (ex: MarketCode, kind: 'stock' | 'index'): number => MARKET_SYMBOLS.filter((m) => m.ex === ex && m.kind === kind).length;
+    const count = (ex: MarketCode, kind: 'stock' | 'index' | 'future'): number => MARKET_SYMBOLS.filter((m) => m.ex === ex && m.kind === kind).length;
     expect(count('US', 'stock')).toBeGreaterThan(150);
     expect(count('US', 'index')).toBeGreaterThanOrEqual(7);
     for (const ex of Object.keys(MARKET_EXCHANGES) as MarketCode[]) {
@@ -148,6 +148,10 @@ describe('the built-in symbol list', () => {
     expect(yahooSymbolOfMarketId('HKEX:0700')).toBe('0700.HK');
     expect(yahooSymbolOfMarketId('STO:VOLV-B')).toBe('VOLV-B.ST');
     expect(yahooSymbolOfMarketId('SSE:SSEC')).toBe('000001.SS');
+    expect(yahooSymbolOfMarketId('US:GOLD')).toBe('GC=F');
+    expect(yahooSymbolOfMarketId('US:SILVER')).toBe('SI=F');
+    expect(yahooSymbolOfMarketId('US:CRUDE')).toBe('CL=F');
+    expect(yahooSymbolOfMarketId('US:BRENT')).toBe('BZ=F');
     expect(yahooSymbolOfMarketId('NSE:TCS')).toBeUndefined();
   });
   it('every featured id exists', () => {

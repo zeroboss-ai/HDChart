@@ -40,6 +40,8 @@ describe('forex symbols', () => {
     expect(r.name).toBe('Euro / US Dollar');
     expect(fxRecord('usdjpy')!.tickSize).toBe(0.001);
     expect(fxRecord('XAUUSD')!.name).toBe('Gold / US Dollar');
+    expect(fxRecord('XAUUSD')!.token).toBe('GC=F');
+    expect(fxRecord('XAGUSD')!.token).toBe('SI=F');
     for (const bad of ['EURXXX', 'EUREUR', 'USDXAU', 'XAUEUR', 'EUR', 'EURUSDX', 'EUR/USD', '']) expect(fxRecord(bad), bad).toBeUndefined();
   });
 
@@ -74,6 +76,7 @@ describe('Yahoo symbol mapping', () => {
     const pm = new PublicMaster(m);
     expect(pm.resolve('NSE:RELIANCE')?.id).toBe('NSE:RELIANCE');
     expect(pm.resolve('FX:EURUSD')?.id).toBe('FX:EURUSD');
+    expect(pm.resolve('US:CRUDE')?.tradingSymbol).toBe('CL=F');
     expect(pm.resolve('FX:NOPE')).toBeUndefined();
     expect(pm.resolve('NSE:NIFTYSMLCAP')).toBeUndefined();
     expect([...m.list].filter((r) => r.kind === 'future').every((f) => pm.resolve(f.id) === undefined)).toBe(true);

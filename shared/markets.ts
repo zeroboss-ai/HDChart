@@ -195,9 +195,11 @@ export interface MarketSymbol {
   ex: MarketCode;
   ticker: string;
   name: string;
-  kind: 'stock' | 'index';
-  /** the Yahoo Finance symbol ("AAPL", "^GSPC", "7203.T") */
+  kind: 'stock' | 'index' | 'future';
+  /** the Yahoo Finance symbol ("AAPL", "^GSPC", "7203.T", "GC=F") */
   y: string;
+  /** optional session override (23-hour commodity/index futures trade fx24x5, not cash-equity hours) */
+  session?: 'fx24x5';
   /** typed in by the user, not in the built-in list: it is checked with Yahoo only when it is opened */
   custom?: true;
 }
@@ -240,6 +242,19 @@ const INDICES: IndexRow[] = [
   ['SGX', 'STI', 'Straits Times Index (Singapore)', '^STI', 'SINGAPORE'],
   ['ASX', 'XJO', 'S&P/ASX 200 (Australia)', '^AXJO', 'ASX200 AUSTRALIA'],
   ['ASX', 'XAO', 'All Ordinaries (Australia)', '^AORD', 'AUSTRALIA'],
+];
+
+// Global commodity & equity index futures on Yahoo Finance (trade ~23 h/day Sun–Fri, mapped to fx24x5).
+const FUTURES: IndexRow[] = [
+  ['US', 'GOLD', 'Gold Futures (COMEX)', 'GC=F', 'XAU XAUUSD GOLDCOMEX GC=F'],
+  ['US', 'SILVER', 'Silver Futures (COMEX)', 'SI=F', 'XAG XAGUSD SILVERCOMEX SI=F'],
+  ['US', 'CRUDE', 'WTI Crude Oil Futures', 'CL=F', 'OIL WTI CRUDEOIL CL=F'],
+  ['US', 'BRENT', 'Brent Crude Oil Futures', 'BZ=F', 'OIL BRENT BRENTCRUDE BZ=F'],
+  ['US', 'NATGAS', 'Natural Gas Futures', 'NG=F', 'GAS NATURALGAS NG=F'],
+  ['US', 'COPPER', 'Copper Futures (COMEX)', 'HG=F', 'COPPER HG=F'],
+  ['US', 'ES_FUT', 'E-mini S&P 500 Futures', 'ES=F', 'SP500 FUTURES ES=F'],
+  ['US', 'NQ_FUT', 'E-mini Nasdaq-100 Futures', 'NQ=F', 'NASDAQ FUTURES NQ=F'],
+  ['US', 'YM_FUT', 'E-mini Dow Futures', 'YM=F', 'DOW FUTURES YM=F'],
 ];
 
 // one line per company: TICKER|Name. Tickers use "-" where a class letter follows (BRK-B, VOLV-B), as Yahoo does.
@@ -314,6 +329,7 @@ function build(): { list: MarketSymbol[]; byId: Map<string, MarketSymbol>; words
     words.set(m.id, `${m.ticker} ${m.name} ${m.y} ${extra ?? ''}`.toUpperCase());
   };
   for (const [ex, ticker, name, y, extra] of INDICES) add({ id: `${ex}:${ticker}`, ex, ticker, name, kind: 'index', y }, extra);
+  for (const [ex, ticker, name, y, extra] of FUTURES) add({ id: `${ex}:${ticker}`, ex, ticker, name, kind: 'future', y, session: 'fx24x5' }, extra);
   for (const ex of exchangeOrder) {
     const raw = STOCKS[ex];
     if (!raw) continue;
@@ -415,7 +431,8 @@ export function searchMarkets(q: string, scope: MarketScope = 'all', limit = 30)
     scored.push({ m, rank });
   }
   const exIdx = (c: MarketCode): number => exchangeOrder.indexOf(c);
-  scored.sort((a, b) => a.rank - b.rank || (a.m.kind === b.m.kind ? 0 : a.m.kind === 'index' ? -1 : 1) || exIdx(a.m.ex) - exIdx(b.m.ex) || a.m.ticker.length - b.m.ticker.length || (a.m.ticker < b.m.ticker ? -1 : 1));
+  const kindRank = (k: MarketSymbol['kind']): number => (k === 'stock' ? 1 : 0);
+  scored.sort((a, b) => a.rank - b.rank || kindRank(a.m.kind) - kindRank(b.m.kind) || exIdx(a.m.ex) - exIdx(b.m.ex) || a.m.ticker.length - b.m.ticker.length || (a.m.ticker < b.m.ticker ? -1 : 1));
   const out = scored.slice(0, limit).map((s) => s.m);
 
   // a ticker that is not in the list: offer it (it is checked with Yahoo when opened)
@@ -434,6 +451,6 @@ export function searchMarkets(q: string, scope: MarketScope = 'all', limit = 30)
 // ------------------------------------------------------------------------------------------------ suggestions (empty search box)
 
 export const FEATURED: Record<'us' | 'world', string[]> = {
-  us: ['US:SPX', 'US:NDX', 'US:DJI', 'US:RUT', 'US:VIX', 'US:AAPL', 'US:MSFT', 'US:NVDA', 'US:GOOGL', 'US:AMZN', 'US:META', 'US:TSLA', 'US:SPY', 'US:QQQ'],
+  us: ['US:SPX', 'US:NDX', 'US:DJI', 'US:GOLD', 'US:SILVER', 'US:CRUDE', 'US:BRENT', 'US:RUT', 'US:VIX', 'US:AAPL', 'US:MSFT', 'US:NVDA', 'US:GOOGL', 'US:AMZN', 'US:META', 'US:TSLA', 'US:SPY', 'US:QQQ'],
   world: ['LSE:UKX', 'XETRA:DAX', 'EPA:CAC40', 'EU:SX5E', 'TSE:N225', 'HKEX:HSI', 'SSE:SSEC', 'KRX:KOSPI', 'ASX:XJO', 'TSX:GSPTSE', 'TWSE:TWII', 'TSE:7203', 'HKEX:0700', 'LSE:SHEL', 'XETRA:SAP', 'TWSE:2330'],
 };

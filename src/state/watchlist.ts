@@ -37,6 +37,10 @@ export const DEFAULT_WATCHLIST = [
   'NSE:TCS',
   'NSE:HDFCBANK',
   'NSE:INFY',
+  'FX:XAUUSD',
+  'FX:XAGUSD',
+  'US:CRUDE',
+  'US:BRENT',
   'SIM:DEMO',
 ];
 

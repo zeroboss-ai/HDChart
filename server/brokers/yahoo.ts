@@ -88,13 +88,15 @@ export function fxRecord(pair: string): InstrumentRecord | undefined {
   const metal = (c: string): boolean => c === 'XAU' || c === 'XAG';
   if (metal(quote) || (metal(base) && quote !== 'USD')) return undefined; // metals only as "XAUUSD", never as the quote currency
   const tick = quote === 'JPY' || quote === 'KRW' ? 0.001 : base === 'XAU' || base === 'XAG' ? 0.01 : quote === 'INR' ? 0.0025 : 0.00001;
+  // Yahoo returns 404 for XAUUSD=X / XAGUSD=X, whereas COMEX Gold/Silver futures (GC=F, SI=F) serve active quotes and candles.
+  const yToken = base === 'XAU' ? 'GC=F' : base === 'XAG' ? 'SI=F' : `${p}=X`;
   const rec = makeRecord({
     exchange: 'FX',
     kind: 'forex',
     ticker: p,
     name: `${CURRENCY_NAMES[base]} / ${CURRENCY_NAMES[quote]}`,
-    token: `${p}=X`,
-    tradingSymbol: `${p}=X`,
+    token: yToken,
+    tradingSymbol: yToken,
     exchangeType: FX_SEG,
     tickSize: tick,
   });
@@ -207,7 +209,8 @@ export class PublicMaster implements SymbolMaster {
     }
     const mr = marketRecord(id);
     if (mr) {
-      this.remember(mr, mr.tradingSymbol, MARKET_EXCHANGES[mr.exchange as keyof typeof MARKET_EXCHANGES].session);
+      const m = marketSymbol(id);
+      this.remember(mr, mr.tradingSymbol, m?.session === 'fx24x5' ? 'fx' : MARKET_EXCHANGES[mr.exchange as keyof typeof MARKET_EXCHANGES].session);
       return mr;
     }
     const r = this.base.resolve(id);
@@ -430,7 +433,7 @@ export class YahooCandles implements CandleBackend {
     /* nothing to renew: there is no login */
   }
   alignment(rec: InstrumentRecord): 'ist' | 'utc' | ZoneAlign {
-    if (rec.exchange === 'FX') return 'utc';
+    if (rec.exchange === 'FX' || rec.kind === 'future') return 'utc';
     return zoneOf(rec) ?? 'ist';
   }
 
@@ -445,8 +448,8 @@ export class YahooCandles implements CandleBackend {
     if (a >= to) return { rows: [], dropped: 0 };
     const j = await this.http.chart(y, { period1: String(a), period2: String(to), interval: iv.code, includePrePost: 'false' }, 'Yahoo Finance candles');
     const res = parseCandles(j, y);
-    const fx = rec.exchange === 'FX';
-    const zone = zoneOf(rec);
+    const fx = rec.exchange === 'FX' || rec.kind === 'future';
+    const zone = fx ? undefined : zoneOf(rec);
     let rows = res.rows;
     if (base === '1d') {
       // daily candles are stamped by their open: pin them to the calendar day the client draws (IST midnight; forex UTC midnight; a US/world
