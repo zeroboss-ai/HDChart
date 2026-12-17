@@ -1,0 +1,60 @@
+{
+  "name": "hd-chart",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "HD Chart \u2014 premium multi-market charting terminal (crypto + Indian markets)",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "vite",
+    "dev:server": "tsx watch server/index.ts",
+    "build": "tsc --noEmit && vite build",
+    "start": "tsx server/index.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "hub:mock": "tsx server/mock/run.ts",
+    "hub:mock:personal": "tsx server/mock/runPersonal.ts",
+    "e2e:delayed": "node scripts/delayed-e2e.mjs",
+    "e2e:watchlist": "node scripts/watchlist-e2e.mjs",
+    "e2e:chart-settings": "node scripts/chart-settings-e2e.mjs",
+    "e2e:display": "node scripts/display-e2e.mjs",
+    "audit:text": "node scripts/text-audit.mjs",
+    "e2e:drawings": "node scripts/drawing-tools-e2e.mjs",
+    "e2e:mobile-nav": "node scripts/mobile-nav-e2e.mjs",
+    "e2e:trade": "node scripts/trade-e2e.mjs",
+    "e2e:fno": "node scripts/fno-e2e.mjs",
+    "e2e:oitab": "node scripts/oi-tab-e2e.mjs",
+    "e2e:trader": "node scripts/trader-e2e.mjs",
+    "e2e:watchlist-refresh": "node scripts/watchlist-refresh-e2e.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^5.3.0",
+    "@fontsource-variable/jetbrains-mono": "^5.3.0",
+    "@preact/signals": "^2.11.4",
+    "compression": "^1.8.2",
+    "express": "^5.3.0",
+    "helmet": "^8.3.0",
+    "lightweight-charts": "^5.3.0",
+    "lucide-preact": "^1.76.0",
+    "preact": "^11.2.0",
+    "protobufjs": "^8.8.1",
+    "tsx": "^4.23.15",
+    "undici": "^7.30.2",
+    "ws": "^8.23.0"
+  },
+  "devDependencies": {
+    "@preact/preset-vite": "^2.10.6",
+    "@types/compression": "^1.8.1",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.6",
+    "@types/ws": "^8.18.2",
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.0.1",
+    "puppeteer-core": "^25.18.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8",
+    "vitest": "^5.1.1"
+  }
+}
