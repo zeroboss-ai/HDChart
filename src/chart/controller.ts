@@ -265,7 +265,7 @@ export class ChartController {
         timeFormatter: (t: Time) => formatCrosshairTime(t as number, this.tz(), INTERVAL_SECONDS[this.interval] < 86400),
       },
       handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
-      handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+      handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true },
       kineticScroll: { touch: true, mouse: false },
     };
   }

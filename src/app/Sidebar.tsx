@@ -1,12 +1,13 @@
 // Right sidebar: watchlist (live prices), alerts, settings.
 
 import { display, setDisplay, TEXT_SIZES, type Contrast, type NumberFont } from '../state/display';
-import { ArrowLeftRight, BarChart3, Bell, BellOff, Eye, Pause, Play, Plus, Trash2, X, Info, Moon, Sun, Settings, List } from 'lucide-preact';
+import { ArrowLeftRight, BarChart3, Bell, BellOff, Download, Eye, Pause, Play, Plus, Trash2, X, Info, Moon, Sun, Settings, List } from 'lucide-preact';
 import { getBuiltin } from '../indicators/registry';
 import type { Alert } from '../engine/alerts';
 import { defaultWorkspace, mutate, patchWorkspace, updatePanel, workspace, type SyncState } from '../state/workspace';
 import { alertList, engine, firedLog } from './alertsRuntime';
 import { OiTab } from './OiTab';
+import { canInstall, isIosSafari, isStandalone, promptInstall } from './pwa';
 import { alertDraft, data, dialog, sideTab, type SideTab, useProviderStatus } from './store';
 import { FeedBadge } from './ui';
 import { COLOR_SCHEMES, GRID_MODES, HEX_RE, schemeOf, type Appearance } from '../state/appearance';
@@ -266,6 +267,26 @@ function SettingsPanel() {
         <span class="muted" style="font-size:calc(12px * var(--ts, 1))">
           Live NSE/BSE prices come from your own broker account (Upstox, Kotak Neo, Groww, Angel One) through the feed hub. Without one you get free prices about 15 minutes behind (Yahoo Finance, unofficial), always marked DELAYED. Your details are saved on this device only. Nothing is shown as live unless it really is.
         </span>
+      </div>
+      <div class="field">
+        <label>Mobile &amp; desktop app</label>
+        {isStandalone.value ? (
+          <span class="muted" style="font-size:calc(12px * var(--ts, 1))">
+            Running as an installed app.
+          </span>
+        ) : canInstall.value ? (
+          <button class="btn primary" onClick={() => void promptInstall()} data-testid="settings-install">
+            <Download size={14} /> Install HD Chart app
+          </button>
+        ) : isIosSafari.value ? (
+          <span class="muted" style="font-size:calc(12px * var(--ts, 1))">
+            On iPhone/iPad Safari: tap Share, then “Add to Home Screen” to install HD Chart as an app.
+          </span>
+        ) : (
+          <span class="muted" style="font-size:calc(12px * var(--ts, 1))">
+            Installable as an app via your browser menu (“Install app” / “Add to Home screen”) when opened over HTTPS.
+          </span>
+        )}
       </div>
       <div class="field">
         <label>About</label>

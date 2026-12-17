@@ -11,6 +11,7 @@ import { initDisplay } from './state/display';
 import { initWorkspace, workspace } from './state/workspace';
 import { activeController } from './app/store';
 import { activeManager } from './app/drawingsHook';
+import { initPwa } from './app/pwa';
 
 initWorkspace();
 document.documentElement.dataset.theme = workspace.value.theme;
@@ -52,4 +53,5 @@ applyAppearance(document.documentElement, workspace.value.appearance); // before
   },
 };
 
+initPwa();
 render(<App />, document.getElementById('app')!);

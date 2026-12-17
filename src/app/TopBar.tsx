@@ -1,8 +1,9 @@
-import { Bell, Info, LayoutGrid, Layers, Link2, Maximize2, Moon, PanelRight, Search, Sparkles, Sun } from 'lucide-preact';
+import { Bell, Download, Info, LayoutGrid, Layers, Link2, Maximize2, Moon, PanelRight, Search, Sparkles, Sun } from 'lucide-preact';
 import { LAYOUTS, activePanel, patchWorkspace, setLayout, workspace, type LayoutId, type SyncState } from '../state/workspace';
 import { BRAND } from '../brand';
 import { BrandName, Logo } from './Logo';
 import { alertList } from './alertsRuntime';
+import { canInstall, promptInstall } from './pwa';
 import { dialog, openChain, openSearch, openStudio, page, setPage, sideTab } from './store';
 import { MenuItem, Popover, usePopover } from './ui';
 
@@ -89,6 +90,11 @@ export function TopBar() {
       <button class="ibtn" onClick={() => patchWorkspace({ theme: ws.theme === 'dark' ? 'light' : 'dark' })} aria-label="Toggle theme" title="Toggle theme">
         {ws.theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
       </button>
+      {canInstall.value ? (
+        <button class="ibtn" onClick={() => void promptInstall()} aria-label="Install app" title="Install HD Chart app" data-testid="install-app">
+          <Download size={17} />
+        </button>
+      ) : null}
       <button class="ibtn hide-sm" onClick={fullscreen} aria-label="Fullscreen" title="Fullscreen">
         <Maximize2 size={16} />
       </button>
