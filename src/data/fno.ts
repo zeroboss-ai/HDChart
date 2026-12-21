@@ -7,12 +7,12 @@ import type { SymbolInfo } from '../types';
 
 const MONTH = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-/** a futures / options contract id (the hub puts every one of them on the "NFO" exchange) */
-export const isContractId = (id: string): boolean => id.toUpperCase().startsWith('NFO:');
+/** a futures / options contract id (NFO for NSE F&O, BFO for BSE F&O like SENSEX / BANKEX) */
+export const isContractId = (id: string): boolean => /^(NFO|BFO):/i.test(id);
 
-/** the underlying inside a contract id: "NFO:NIFTY30DEC2524000CE" → "NIFTY", "NFO:M&M30DEC25FUT" → "M&M"; null for anything that is not a contract id */
+/** the underlying inside a contract id: "NFO:NIFTY30DEC2524000CE" → "NIFTY", "BFO:SENSEX31DEC2680000CE" → "SENSEX"; null for anything else */
 export function underlyingFromId(id: string): string | null {
-  const m = /^NFO:([A-Z0-9&_-]+?)\d{2}(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\d{2}(?:FUT|\d+(?:\.\d+)?(?:CE|PE))$/i.exec(id.trim());
+  const m = /^(?:NFO|BFO):([A-Z0-9&_-]+?)\d{2}(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\d{2}(?:FUT|\d+(?:\.\d+)?(?:CE|PE))$/i.exec(id.trim());
   return m ? m[1].toUpperCase() : null;
 }
 
@@ -24,9 +24,9 @@ export interface ContractParts {
   right: 'CE' | 'PE';
 }
 
-/** an option id taken apart: "NFO:NIFTY30DEC2524000CE" → NIFTY, 2025-12-30, 24000, CE. null for futures, shares and anything else. */
+/** an option id taken apart: "NFO:NIFTY30DEC2524000CE" / "BFO:SENSEX31DEC2680000CE" → underlying, expiry, strike, right */
 export function parseContractId(id: string): ContractParts | null {
-  const m = /^NFO:([A-Z0-9&_-]+?)(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)(\d{2})(\d+(?:\.\d+)?)(CE|PE)$/i.exec(id.trim());
+  const m = /^(?:NFO|BFO):([A-Z0-9&_-]+?)(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)(\d{2})(\d+(?:\.\d+)?)(CE|PE)$/i.exec(id.trim());
   if (!m) return null;
   const day = Number(m[2]);
   const strike = Number(m[5]);

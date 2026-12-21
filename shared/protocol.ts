@@ -112,7 +112,7 @@ export interface HubSymbol {
   id: string;
   ticker: string;
   name: string;
-  exchange: 'NSE' | 'BSE' | 'NFO' | 'MCX' | 'CDS' | 'FX' | MarketCode;
+  exchange: 'NSE' | 'BSE' | 'NFO' | 'BFO' | 'MCX' | 'CDS' | 'FX' | MarketCode;
   kind: 'stock' | 'index' | 'future' | 'option' | 'forex';
   token: string;
   tickSize: number;

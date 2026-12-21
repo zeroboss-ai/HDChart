@@ -3,7 +3,7 @@
 
 import type { HubSymbol } from '../../shared/protocol';
 import type { InstrumentRecord } from '../angel/instruments';
-import { DerivativeBook, NFO_EXCHANGE_TYPE, mergeSearch, spotFinder } from './derivatives';
+import { DerivativeBook, BFO_EXCHANGE_TYPE, NFO_EXCHANGE_TYPE, mergeSearch, spotFinder } from './derivatives';
 import { canonicalIndexTicker, toHubSymbol } from './names';
 import type { FnoSource } from './types';
 
@@ -52,7 +52,7 @@ export function makeRecord(i: RecordInput): InstrumentRecord | null {
 }
 
 const KIND_ORDER: Record<string, number> = { index: 0, stock: 1, future: 2, option: 3, forex: 4 };
-const EXCH_ORDER: Record<string, number> = { NSE: 0, BSE: 1, NFO: 2, MCX: 3, CDS: 4 };
+const EXCH_ORDER: Record<string, number> = { NSE: 0, BSE: 1, NFO: 2, BFO: 3, MCX: 4, CDS: 5 };
 
 /** Case-insensitive search; rank: exact ticker > ticker prefix > name prefix > substring. `q` may be "NSE:REL" to filter by exchange. */
 export function searchRecords(list: readonly InstrumentRecord[], q: string, limit = 20): HubSymbol[] {
@@ -110,7 +110,7 @@ export class ListMaster {
   }
 
   resolve(id: string): InstrumentRecord | undefined {
-    if (id.startsWith('NFO:')) return this.book?.resolve(id);
+    if (id.startsWith('NFO:') || id.startsWith('BFO:')) return this.book?.resolve(id);
     return this.byId.get(id);
   }
 
@@ -126,7 +126,7 @@ export class ListMaster {
 
   /** a stream key (exchangeType, token) → the symbol it belongs to */
   byToken(exchangeType: number, token: string): InstrumentRecord | undefined {
-    if (exchangeType === NFO_EXCHANGE_TYPE) return this.book?.bySeen(exchangeType, token);
+    if (exchangeType === NFO_EXCHANGE_TYPE || exchangeType === BFO_EXCHANGE_TYPE) return this.book?.bySeen(exchangeType, token);
     return recordByToken(this).get(`${exchangeType}|${token}`);
   }
 }

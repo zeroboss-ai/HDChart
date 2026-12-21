@@ -73,9 +73,14 @@ describe('contract ids', () => {
   for (const k of cases) {
     it(`${k.id} builds and parses back`, () => {
       expect(contractId(k)).toBe(k.id);
-      expect(parseContractId(k.id)).toEqual({ underlying: k.underlying, expiry: k.expiry, kind: k.kind, ...(k.strike ? { strike: k.strike } : {}) });
+      expect(parseContractId(k.id)).toEqual({ exchange: 'NFO', underlying: k.underlying, expiry: k.expiry, kind: k.kind, ...(k.strike ? { strike: k.strike } : {}) });
     });
   }
+  it('supports BFO ids for SENSEX / BANKEX options and futures', () => {
+    expect(contractId({ exchange: 'BFO', underlying: 'SENSEX', expiry: '2026-12-31', kind: 'CE', strike: 72700 })).toBe('BFO:SENSEX31DEC2672700CE');
+    expect(parseContractId('BFO:SENSEX31DEC2672700CE')).toEqual({ exchange: 'BFO', underlying: 'SENSEX', expiry: '2026-12-31', kind: 'CE', strike: 72700 });
+    expect(parseContractId('BFO:BANKEX31DEC26FUT')).toEqual({ exchange: 'BFO', underlying: 'BANKEX', expiry: '2026-12-31', kind: 'FUT' });
+  });
   it('rejects text that is not a contract', () => {
     for (const t of ['NSE:RELIANCE', 'NFO:NIFTY', 'NFO:NIFTY31FEB25FUT', 'NFO:NIFTY30DEC250CE', 'NFO:30DEC25FUT', '']) expect(parseContractId(t)).toBeNull();
   });

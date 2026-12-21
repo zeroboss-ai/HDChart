@@ -15,7 +15,15 @@ const ids = (b: DerivativeBook, q: string): string[] => b.search(q, 50).map((h) 
 describe('Angel One contracts', () => {
   const row = (o: Partial<RawScrip>): RawScrip => ({ token: '45000', symbol: 'NIFTY30JAN2522500CE', name: 'NIFTY', expiry: '30JAN2025', strike: '2250000.000000', lotsize: '25', instrumenttype: 'OPTIDX', exch_seg: 'NFO', tick_size: '5.000000', ...o });
   it('reads an index option; the strike comes from the symbol, not the ×100 column', () => {
-    expect(angelContract(row({}))).toEqual({ underlying: 'NIFTY', expiry: '2025-01-30', kind: 'CE', strike: 22500, token: '45000', tradingSymbol: 'NIFTY30JAN2522500CE', lotSize: 25, tickSize: 0.05, index: true });
+    expect(angelContract(row({}))).toEqual({ exchange: 'NFO', underlying: 'NIFTY', expiry: '2025-01-30', kind: 'CE', strike: 22500, token: '45000', tradingSymbol: 'NIFTY30JAN2522500CE', lotSize: 25, tickSize: 0.05, index: true });
+  });
+  it('reads BFO SENSEX and BANKEX options whose symbols use YYMMM format', () => {
+    expect(angelContract(row({ token: '1134836', symbol: 'SENSEX26DEC72700PE', name: 'SENSEX', expiry: '31DEC2026', strike: '7270000.000000', lotsize: '20', instrumenttype: 'OPTIDX', exch_seg: 'BFO' }))).toEqual({
+      exchange: 'BFO', underlying: 'SENSEX', expiry: '2026-12-31', kind: 'PE', strike: 72700, token: '1134836', tradingSymbol: 'SENSEX26DEC72700PE', lotSize: 20, tickSize: 0.05, index: true,
+    });
+    expect(angelContract(row({ token: '1147517', symbol: 'BANKEX26DECFUT', name: 'BANKEX', expiry: '31DEC2026', strike: '0.000000', lotsize: '30', instrumenttype: 'FUTIDX', exch_seg: 'BFO' }))).toMatchObject({
+      exchange: 'BFO', underlying: 'BANKEX', expiry: '2026-12-31', kind: 'FUT', lotSize: 30, index: true,
+    });
   });
   it('reads a stock option whose strike starts like a year, and names with & or -', () => {
     expect(angelContract(row({ symbol: 'RELIANCE30JAN251500PE', name: 'RELIANCE', instrumenttype: 'OPTSTK', lotsize: '250' }))).toMatchObject({ underlying: 'RELIANCE', kind: 'PE', strike: 1500, index: false });

@@ -65,7 +65,7 @@ export function angelTrade(o: AngelTradeOptions): TradeBackend {
     callJson(ctx.fetch, `${o.base}${P}${path}`, { method: json === undefined ? 'GET' : 'POST', headers: headers(ctx), ...(json === undefined ? {} : { json }), timeoutMs: ctx.timeoutMs, what });
 
   return {
-    note: 'Angel One accepts API orders only from the one static IP registered on your SmartAPI app. Limit orders only. Options use the NFO segment (carry-forward or intraday); never tried against a live account.',
+    note: 'Angel One accepts API orders only from the one static IP registered on your SmartAPI app. Limit orders only. Options use the NFO / BFO segment (carry-forward or intraday); never tried against a live account.',
     prepare(rec, req, ctx): PreparedOrder {
       const b = build(rec, req);
       return { method: 'POST', url: b.url, headers: Object.keys(headers(ctx)).concat('Content-Type'), body: b.body };
