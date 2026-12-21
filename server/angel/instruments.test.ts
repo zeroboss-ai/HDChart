@@ -104,7 +104,7 @@ describe('InstrumentMaster', () => {
     // in scope: 4 NSE equities (RELIANCE, RELINFRA, M&M, WEIRD_NAME) + BSE:RELIANCE + 3 indices + 2 futures + 2 options (the contract row without an expiry is dropped)
     expect(m.size).toBe(12);
     const cache = JSON.parse(readFileSync(path.join(dir, 'instrument-master.json'), 'utf8'));
-    expect(cache.v).toBe(3);
+    expect(cache.v).toBe(4);
     expect(cache.rows.length).toBe(m.size);
     expect(readFileSync(path.join(dir, '.gitignore'), 'utf8')).toContain('*');
   });

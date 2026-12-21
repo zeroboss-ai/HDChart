@@ -178,7 +178,7 @@ export interface InstrumentMasterOptions {
 }
 
 interface CacheFile {
-  v: 3;
+  v: 4;
   /** the master URL the rows came from — a cache written by another source (e.g. the mock broker) is never reused */
   src?: string;
   fetchedAt: number;
@@ -285,7 +285,7 @@ export class InstrumentMaster {
       this.setRows(kept, 'download');
       this.lastError = undefined;
       this.log.info('instrument master downloaded', { rows: this.size });
-      this.writeCache({ v: 3, src: this.opts.url, fetchedAt: Date.now(), rows: kept });
+      this.writeCache({ v: 4, src: this.opts.url, fetchedAt: Date.now(), rows: kept });
       return true;
     } catch (e) {
       this.lastError = safeText(e);
@@ -299,7 +299,7 @@ export class InstrumentMaster {
       const p = this.cachePath();
       if (!existsSync(p)) return null;
       const j = JSON.parse(readFileSync(p, 'utf8')) as CacheFile;
-      return j && j.v === 3 && j.src === this.opts.url && Array.isArray(j.rows) ? j : null;
+      return j && j.v === 4 && j.src === this.opts.url && Array.isArray(j.rows) ? j : null;
     } catch {
       return null;
     }
@@ -355,5 +355,6 @@ function slim(r: RawScrip): RawScrip {
     instrumenttype: r.instrumenttype,
     exch_seg: r.exch_seg,
     tick_size: r.tick_size,
+    ...(r.strike !== undefined ? { strike: r.strike } : {}),
   };
 }
