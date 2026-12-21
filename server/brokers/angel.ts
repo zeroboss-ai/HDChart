@@ -49,18 +49,20 @@ export function angelOiSource(rest: AngelRest, src: TokenSource, gapMs = 1_100):
     if (pumping) return;
     pumping = true;
     try {
+      if (gapMs > 0) await sleep(350);
       while (queue.length > 0 && Date.now() >= disabledUntil) {
         const item = queue.shift()!;
         queued.delete(item.key);
         if (prevCache.has(item.key)) continue;
         try {
+          if (gapMs > 0) await src.bucket.take();
           const tok = await src.get();
           const v = await rest.prevCloseOi(tok, item.exchange, item.token, Date.now());
           prevCache.set(item.key, v ?? null);
           attempts.delete(item.key);
         } catch (e) {
           if (e instanceof BrokerError && e.kind === 'auth') {
-            src.invalidate('prev OI auth failure');
+            // Do not kill the whole broker session from a background prev-OI enrichment error; just pause prev-OI fetches briefly.
             disabledUntil = Date.now() + 60_000;
             break;
           }

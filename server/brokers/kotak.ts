@@ -433,10 +433,14 @@ export function kotakOiSource(get: (path: string, what: string) => Promise<unkno
             const token = String(q.exchange_token ?? q.exchangeToken ?? q.instrument_token ?? '');
             const id = wanted.get(token);
             if (!id) continue;
-            const oi = looseNumber(q, ['oi', 'openint', 'openinterest']);
+            const oiObj = isObj(q.openInterest) ? q.openInterest : isObj(q.open_interest) ? q.open_interest : undefined;
+            const oi = looseNumber(q, ['oi', 'openint', 'openinterest']) ?? (oiObj ? looseNumber(oiObj, ['current', 'oi']) : undefined);
+            let prev = looseNumber(q, ['prevoi', 'prevopenint', 'prevopeninterest', 'previousoi', 'previousopenint', 'previousopeninterest']) ?? (oiObj ? looseNumber(oiObj, ['previous', 'prev', 'prevoi']) : undefined);
+            const chg = looseNumber(q, ['oichange', 'oichg', 'changeoi', 'changeinoi', 'openintchange', 'openinterestchange', 'dayoichange']) ?? (oiObj ? looseNumber(oiObj, ['change', 'chg']) : undefined);
+            if (prev === undefined && oi !== undefined && chg !== undefined && oi - chg >= 0) prev = oi - chg;
             const leg = legOf({
               oi,
-              prev: looseNumber(q, ['prevoi', 'prevopenint', 'prevopeninterest', 'previousoi', 'previousopenint', 'previousopeninterest']),
+              prev,
               ltp: firstNumber(q, ['ltp']),
               pc: firstNumber(isObj(q.ohlc) ? q.ohlc : undefined, ['close']),
               vol: firstNumber(q, ['last_volume', 'volume']),

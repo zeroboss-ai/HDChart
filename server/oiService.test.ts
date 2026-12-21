@@ -152,14 +152,14 @@ describe('OiService', () => {
     expect(r.rows).toHaveLength(5);
   });
 
-  it('never fakes a mid-day baseline when a broker omits previous-close OI, and reports broker prevSource once available', async () => {
+  it('never fakes a mid-day baseline for Angel One when previous-close OI is still loading, and reports broker prevSource once available', async () => {
     let t = Date.UTC(2026, 11, 21, 5, 30); // 11:00 IST
     let withPrev = false;
     const src = source(600, (r) => new Map(r.recs.map((x) => [x.id, withPrev ? { oi: 1250, prev: 1000 } : { oi: 1000 }])));
     const svc = new OiService(10_000, () => t);
     const ask = { broker: 'angel' as const, source: src, master, chain, centre: 25000, strikes: 1 };
 
-    // Without broker previous-close OI, stays honest (hasPrev: false) and caches only briefly (3s)
+    // Without broker previous-close OI, Angel stays honest (hasPrev: false) and caches only briefly (3s)
     const r1 = await svc.get(ask);
     expect(r1.hasPrev).toBe(false);
     expect(r1.prevSource).toBeUndefined();
@@ -171,5 +171,30 @@ describe('OiService', () => {
     expect(r2.hasPrev).toBe(true);
     expect(r2.prevSource).toBe('broker');
     expect(r2.rows[1].ce).toEqual({ oi: 1250, prev: 1000 });
+  });
+
+  it('tracks an intraday session baseline for Kotak Neo when quotes omit previous-close OI and resets on a new IST day', async () => {
+    let t = Date.UTC(2026, 11, 21, 5, 30); // 11:00 IST
+    let oiVal = 1000;
+    const src = source(600, (r) => new Map(r.recs.map((x) => [x.id, { oi: oiVal }])));
+    const svc = new OiService(10_000, () => t);
+    const ask = { broker: 'kotak' as const, source: src, master, chain, centre: 25000, strikes: 1 };
+
+    const r1 = await svc.get(ask);
+    expect(r1.hasPrev).toBe(false);
+
+    t += 15_000;
+    oiVal = 1250;
+    const r2 = await svc.get(ask);
+    expect(r2.hasPrev).toBe(true);
+    expect(r2.prevSource).toBe('session');
+    expect(r2.baselineAt).toBe(Date.UTC(2026, 11, 21, 5, 30));
+    expect(r2.rows[1].ce).toEqual({ oi: 1250, prev: 1000 });
+
+    t = Date.UTC(2026, 11, 22, 4, 0); // next IST day
+    oiVal = 2000;
+    const r3 = await svc.get(ask);
+    expect(r3.hasPrev).toBe(false);
+    expect(r3.prevSource).toBeUndefined();
   });
 });

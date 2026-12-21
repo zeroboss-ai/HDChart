@@ -7,6 +7,7 @@ import type { BrokerId, FnoChain, FnoOi, OiLeg, OiRow } from '../shared/protocol
 import type { InstrumentRecord } from './angel/instruments';
 import type { OiSource, SymbolMaster } from './brokers/types';
 import { TtlLru } from './util/lru';
+import { istDay } from './util/time';
 
 /** the broker answered, but with no open interest for any of the contracts asked */
 export class OiEmptyError extends Error {}
@@ -52,12 +53,27 @@ export function strikeWindow(rowCount: number, centre: number, strikes: number, 
 export class OiService {
   private readonly cache: TtlLru<FnoOi>;
   private readonly flight = new Map<string, Promise<FnoOi>>();
+  /** per-IST-day first-seen OI per contract for brokers (like Kotak Neo) whose quote API omits previous-close OI */
+  private readonly baselines = new Map<string, { day: number; at: number; oi: Map<string, number> }>();
 
   constructor(
     private readonly ttlMs: number,
     private readonly now: () => number = Date.now,
   ) {
     this.cache = new TtlLru<FnoOi>(200, now);
+  }
+
+  private baselineFor(key: string, nowMs: number): { day: number; at: number; oi: Map<string, number> } {
+    const day = istDay(Math.floor(nowMs / 1000));
+    const cur = this.baselines.get(key);
+    if (cur && cur.day === day) return cur;
+    if (!cur && this.baselines.size >= 200) {
+      const oldest = this.baselines.keys().next().value;
+      if (oldest !== undefined) this.baselines.delete(oldest);
+    }
+    const fresh = { day, at: nowMs, oi: new Map<string, number>() };
+    this.baselines.set(key, fresh);
+    return fresh;
   }
 
   async get(ask: OiAsk): Promise<FnoOi> {
@@ -112,6 +128,36 @@ export class OiService {
       const pe = take(rows[i].pe?.id);
       if (ce || pe) out.push({ strike: rows[i].strike, ...(ce ? { ce } : {}), ...(pe ? { pe } : {}) });
     }
+    // Angel One has a dedicated `getOIData` endpoint for real full-day previous-close OI, so keep waiting for it honestly.
+    // Brokers without a separate previous-close OI call (like Kotak Neo's quotes API) fall back to an intraday hub baseline
+    // so the OI Change chart keeps showing live changes instead of staying blank forever.
+    let sessionPrev = false;
+    const baseKey = `${ask.broker}|${chain.underlying}|${chain.expiry}`;
+    const base = !brokerPrev && ask.broker !== 'angel' ? this.baselineFor(baseKey, nowMs) : undefined;
+    if (base) {
+      for (const r of out) {
+        if (r.ce) {
+          const seen = base.oi.get(`ce:${r.strike}`);
+          if (seen !== undefined) {
+            r.ce = { ...r.ce, prev: seen };
+            sessionPrev = true;
+          } else {
+            base.oi.set(`ce:${r.strike}`, r.ce.oi);
+          }
+        }
+        if (r.pe) {
+          const seen = base.oi.get(`pe:${r.strike}`);
+          if (seen !== undefined) {
+            r.pe = { ...r.pe, prev: seen };
+            sessionPrev = true;
+          } else {
+            base.oi.set(`pe:${r.strike}`, r.pe.oi);
+          }
+        }
+      }
+    }
+    const hasPrev = brokerPrev || sessionPrev;
+    const prevSource: 'broker' | 'session' | undefined = brokerPrev ? 'broker' : sessionPrev ? 'session' : undefined;
     const res: FnoOi = {
       underlying: chain.underlying,
       expiry: chain.expiry,
@@ -120,11 +166,12 @@ export class OiService {
       ...(fut ? { fut } : {}),
       rows: out,
       ...(win.from > 0 || win.to < rows.length - 1 ? { partial: true } : {}),
-      hasPrev: brokerPrev,
-      ...(brokerPrev ? { prevSource: 'broker' as const } : {}),
+      hasPrev,
+      ...(prevSource ? { prevSource } : {}),
+      ...(prevSource === 'session' && base ? { baselineAt: base.at } : {}),
     };
-    // While full-day previous-close OI is still warming up on the broker, keep cache short (3s) so real full-day OI change appears immediately
-    this.cache.set(key, res, brokerPrev ? this.ttlMs : Math.min(this.ttlMs, 3_000));
+    // While Angel's full-day previous-close OI is still warming up, keep cache short (3s) so real full-day OI change appears immediately.
+    this.cache.set(key, res, hasPrev || ask.broker !== 'angel' ? this.ttlMs : Math.min(this.ttlMs, 3_000));
     return res;
   }
 }

@@ -17,7 +17,10 @@ export const OI_RANGE_PRESETS = [0, 5, 10, 15, 20, 25] as const;
 
 /** honest short description of where the OI change baseline came from */
 export function oiBaselineNote(oi: FnoOi): string {
-  if (!oi.hasPrev) return 'Loading full-day OI change (previous close)…';
+  if (!oi.hasPrev) {
+    return oi.broker === 'angel' ? 'Loading full-day OI change (previous close)…' : 'Tracking baseline — OI change appears on next refresh (~20s).';
+  }
+  if (oi.prevSource === 'session' && oi.baselineAt) return `Intraday change since ${clockLabel(oi.baselineAt)} (hub baseline).`;
   return 'Change since previous close (full day).';
 }
 
