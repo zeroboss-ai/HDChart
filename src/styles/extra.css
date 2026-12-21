@@ -581,6 +581,43 @@
 .oc.oc-embedded .tm-strip-link { margin-left: auto; }
 .oc-embedded { position: relative; }
 .oc-ord-btn { height: 26px; padding: 0 8px; font-size: calc(12px * var(--ts, 1)); flex: none; }
+/* Basket Mode controls inside Option Chain */
+.oc-basket-toggle { height: 26px; padding: 0 9px; font-size: calc(12px * var(--ts, 1)); font-weight: 650; gap: 5px; flex: none; }
+.oc-basket-toggle.on { background: #dc2626; border-color: #dc2626; color: #fff; }
+.oc-basket-toggle.on:hover { background: #b91c1c; }
+.oc-jump-atm { height: 26px; padding: 0 8px; font-size: calc(11.5px * var(--ts, 1)); gap: 4px; flex: none; }
+.oc-bcell { cursor: default; padding: 3px 6px; display: flex; flex-direction: column; justify-content: center; gap: 3px; }
+.oc-btop { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; min-width: 0; }
+.oc-bcell.pe .oc-btop { flex-direction: row-reverse; }
+.oc-bpx { display: flex; flex-direction: column; min-width: 0; }
+.oc-bcell.ce .oc-bpx { align-items: flex-end; text-align: right; }
+.oc-bcell.pe .oc-bpx { align-items: flex-start; text-align: left; }
+.oc-bs { display: inline-flex; align-items: center; gap: 3px; flex: none; }
+.oc-bs-btn { width: 22px; height: 22px; border-radius: 5px; border: 1px solid var(--border-strong); background: var(--panel); color: var(--text-2); font-size: 11px; font-weight: 750; line-height: 1; display: inline-flex; align-items: center; justify-content: center; }
+.oc-bs-btn.b:hover { border-color: #16a34a; color: #16a34a; }
+.oc-bs-btn.s:hover { border-color: #dc2626; color: #dc2626; }
+.oc-bs-btn.b.on { background: #16a34a; border-color: #16a34a; color: #fff; }
+.oc-bs-btn.s.on { background: #dc2626; border-color: #dc2626; color: #fff; }
+.oc-blots { display: inline-flex; align-items: center; gap: 4px; font-size: calc(10.5px * var(--ts, 1)); color: var(--text-3); }
+.oc-bcell.ce .oc-blots { align-self: flex-end; }
+.oc-bcell.pe .oc-blots { align-self: flex-start; }
+.oc-blots select { height: 20px; padding: 0 4px; border-radius: 4px; border: 1px solid var(--border-strong); background: var(--panel); color: var(--text); font-size: 11px; font-family: var(--font-num); }
+.oc-basket-bar { display: flex; align-items: center; gap: 10px; margin: 6px 10px 8px; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--border-strong); background: var(--panel); box-shadow: 0 6px 22px rgba(0, 0, 0, 0.16); flex: none; flex-wrap: wrap; }
+.oc-bb-icon { width: 32px; height: 32px; border-radius: 50%; background: rgba(220, 38, 38, 0.12); color: #dc2626; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.oc-bb-info { flex: 1 1 160px; min-width: 0; }
+.oc-bb-info .t { font-size: calc(12.5px * var(--ts, 1)); font-weight: 700; color: var(--text); display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.oc-bb-info .d { font-size: calc(11px * var(--ts, 1)); color: var(--text-3); }
+.oc-bb-acts { display: inline-flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
+.oc-bb-exec { height: 30px; padding: 0 12px; border-radius: 8px; background: #dc2626; border-color: #dc2626; color: #fff; font-weight: 700; font-size: calc(12px * var(--ts, 1)); }
+.oc-bb-exec:hover:not(:disabled) { background: #b91c1c; }
+.oc-bb-exec:disabled { opacity: 0.55; }
+.tm-pill.sm { height: 18px; padding: 0 5px; font-size: 9.5px; }
+.oc.oc-embedded .oc-row.basket.with-oi { grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.15fr) 58px minmax(0, 1.15fr) minmax(0, 0.7fr); }
+.oc.oc-embedded .oc-btop { flex-direction: column; gap: 2px; }
+.oc.oc-embedded .oc-bcell.ce .oc-btop { align-items: flex-end; }
+.oc.oc-embedded .oc-bcell.pe .oc-btop { align-items: flex-start; flex-direction: column; }
+.oc.oc-embedded .oc-basket-bar { margin: 4px 6px 6px; padding: 7px 8px; gap: 6px; }
+.oc.oc-embedded .oc-bb-icon { display: none; }
 .tm-pill { height: 22px; padding: 0 7px; border-radius: 999px; font-size: calc(10.5px * var(--ts, 1)); font-weight: 750; letter-spacing: 0.04em; flex: none; border: 1px solid var(--border); }
 .tm-pill.paper { background: var(--active); color: var(--accent-ink, var(--accent)); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
 .tm-pill.live { background: color-mix(in srgb, var(--down) 16%, transparent); color: var(--down-ink); border-color: color-mix(in srgb, var(--down) 45%, transparent); }

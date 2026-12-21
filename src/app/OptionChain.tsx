@@ -6,7 +6,7 @@
 // watched but not ordered.
 
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { ChevronLeft, Info, Star } from 'lucide-preact';
+import { ChevronLeft, Crosshair, Info, ShoppingBasket, Star } from 'lucide-preact';
 import type { ChainLeg, ChainRow, FnoChain } from '../../shared/protocol';
 import { formatPct, formatPrice } from '../chart/format';
 import { expiryShort, liveIds, liveWindow, nearestStrike, nextCentre, perLot, strikeLabel, underlyingOf } from '../data/fno';
@@ -14,7 +14,7 @@ import { barMax, byStrike, clockLabel, maxPain as maxPainOf, peakStrike } from '
 import { isWatched, toggleWatch, workspace } from '../state/workspace';
 import { chainTarget, data, dialog, panelById, pickSymbol, sideTab, toast, useSymbol } from './store';
 import { OrderSheet, TradePanel } from './Trade.tsx';
-import { tradeMode } from './trade';
+import { errText, paperBook, refreshLiveLists, refreshTradeStatus, tradeApi, tradeMode, tradeStatus } from './trade';
 import { Trouble, Underlyings, problemOf, useOiFeed, useOiUnit, type Problem } from './fnoShared';
 import { OiCell, OiChart, OiChartControls, OiSummary, oiBaselineNote, type OiMode } from './OiPanels';
 import { Dialog } from './ui';
@@ -30,18 +30,103 @@ export interface Px {
   ltp: number;
   pc?: number;
 }
-const SPANS = [4, 6, 10] as const;
+export interface BasketLeg {
+  id: string;
+  side: 'BUY' | 'SELL';
+  right: 'CE' | 'PE';
+  strike: number;
+  lot: number;
+  lots: number;
+}
 const DEFAULT_SPAN = 6;
-export function Cell({ leg, side, strike, px, itm, picked, onPick }: { leg: ChainLeg | undefined; side: 'CE' | 'PE'; strike: number; px: Px | undefined; itm: boolean; picked: boolean; onPick: (p: Pick) => void }) {
+const BASKET_LOT_OPTS = [1, 2, 3, 4, 5, 10] as const;
+
+export function Cell({
+  leg,
+  side,
+  strike,
+  px,
+  itm,
+  picked,
+  onPick,
+  basketMode = false,
+  basketLeg,
+  onToggleBasket,
+  onSetLots,
+}: {
+  leg: ChainLeg | undefined;
+  side: 'CE' | 'PE';
+  strike: number;
+  px: Px | undefined;
+  itm: boolean;
+  picked: boolean;
+  onPick: (p: Pick) => void;
+  basketMode?: boolean;
+  basketLeg?: BasketLeg;
+  onToggleBasket?: (leg: ChainLeg, side: 'CE' | 'PE', strike: number, orderSide: 'BUY' | 'SELL') => void;
+  onSetLots?: (id: string, lots: number) => void;
+}) {
   if (!leg) return <div class={`oc-cell ${side.toLowerCase()} none`} aria-hidden="true" />;
   const pct = px && px.pc ? ((px.ltp - px.pc) / px.pc) * 100 : undefined;
+  if (basketMode && onToggleBasket) {
+    const isB = basketLeg?.side === 'BUY';
+    const isS = basketLeg?.side === 'SELL';
+    return (
+      <div class={`oc-cell oc-bcell ${side.toLowerCase()}${itm ? ' itm' : ''}${basketLeg ? ' has-leg' : ''}`} data-testid={`oc-cell-${leg.id}`}>
+        <div class="oc-btop">
+          <div class="oc-bpx">
+            <span class="p">{px ? formatPrice(px.ltp, 2) : '·'}</span>
+            {pct !== undefined ? <span class={`c ${pct >= 0 ? 'up' : 'down'}`}>{formatPct(pct)}</span> : null}
+          </div>
+          <div class="oc-bs">
+            <button
+              type="button"
+              class={`oc-bs-btn b${isB ? ' on' : ''}`}
+              aria-pressed={isB}
+              aria-label={`Buy ${strikeLabel(strike)} ${side}`}
+              data-testid={`oc-b-${leg.id}`}
+              onClick={() => onToggleBasket(leg, side, strike, 'BUY')}
+            >
+              B
+            </button>
+            <button
+              type="button"
+              class={`oc-bs-btn s${isS ? ' on' : ''}`}
+              aria-pressed={isS}
+              aria-label={`Sell ${strikeLabel(strike)} ${side}`}
+              data-testid={`oc-s-${leg.id}`}
+              onClick={() => onToggleBasket(leg, side, strike, 'SELL')}
+            >
+              S
+            </button>
+          </div>
+        </div>
+        {basketLeg && onSetLots ? (
+          <label class="oc-blots">
+            <span>Lots</span>
+            <select
+              value={String(basketLeg.lots)}
+              aria-label={`Lots for ${strikeLabel(strike)} ${side}`}
+              data-testid={`oc-lots-${leg.id}`}
+              onChange={(e) => onSetLots(leg.id, Number((e.currentTarget as HTMLSelectElement).value) || 1)}
+            >
+              {BASKET_LOT_OPTS.map((n) => (
+                <option key={n} value={String(n)}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+      </div>
+    );
+  }
   return (
     <button
       class={`oc-cell ${side.toLowerCase()}${itm ? ' itm' : ''}${picked ? ' sel' : ''}`}
       data-testid={`oc-cell-${leg.id}`}
       aria-label={`${strikeLabel(strike)} ${side}${px ? `, ${formatPrice(px.ltp, 2)}` : ', price not streaming'}`}
       aria-pressed={picked}
-      title={px ? undefined : 'Not streaming — outside the strikes around the money. Tap it to load its price.'}
       onClick={() => onPick({ id: leg.id, side, strike, lot: leg.lot })}
     >
       <span class="p">{px ? formatPrice(px.ltp, 2) : '·'}</span>
@@ -61,6 +146,10 @@ function Chain({ underlying, onBack, onOpenOrders, embedded = false }: { underly
   const [centre, setCentre] = useState(-1);
   const [limited, setLimited] = useState(false);
   const [, bump] = useState(0);
+  // basket mode
+  const [basketMode, setBasketMode] = useState(false);
+  const [basket, setBasket] = useState<Map<string, BasketLeg>>(() => new Map());
+  const [executing, setExecuting] = useState(false);
   // open interest
   const [view, setView] = useState<'chain' | 'oi'>('chain');
   const [sheet, setSheet] = useState<'BUY' | 'SELL' | null>(null); // the order sheet (Buy or Sell the picked contract)
@@ -89,6 +178,7 @@ function Chain({ underlying, onBack, onOpenOrders, embedded = false }: { underly
     let live = true;
     setProblem(null);
     setChain(null);
+    setBasket(new Map());
     setPick(null);
     setSheet(null);
     scrolled.current = false;
@@ -228,16 +318,126 @@ function Chain({ underlying, onBack, onOpenOrders, embedded = false }: { underly
     else box.querySelector<HTMLElement>('[data-atm="1"]')?.scrollIntoView({ block: 'center' });
   }, [view]);
 
+  const lot = chain?.fut?.lot ?? rows.find((r) => r.ce)?.ce?.lot;
+  const oiRows = byStrike(oi);
+  const oiMax = oi ? barMax(oi.rows, 'oi') : 1;
+  const peakCe = oi ? peakStrike(oi.rows, 'ce') : undefined;
+  const peakPe = oi ? peakStrike(oi.rows, 'pe') : undefined;
+  const withOi = view === 'chain' && !!oi;
+
+  /** Live WebSocket price first, falling back to the OI snapshot's LTP/close so ALL 75 strikes show real prices (no `·`). */
+  const pxOf = (id: string | undefined, strike: number | undefined, side: 'CE' | 'PE' | 'FUT'): Px | undefined => {
+    if (!id) return undefined;
+    const live = prices.current.get(id);
+    if (live && live.ltp > 0) return live;
+    if (side === 'FUT') return oi?.fut?.ltp ? { ltp: oi.fut.ltp, pc: oi.fut.pc } : undefined;
+    if (strike === undefined) return undefined;
+    const oLeg = oiRows.get(strike)?.[side === 'CE' ? 'ce' : 'pe'];
+    return oLeg?.ltp && oLeg.ltp > 0 ? { ltp: oLeg.ltp, pc: oLeg.pc } : undefined;
+  };
+
   const picked = (p: Pick): void => setPick(p);
   const pickSym = useSymbol(sheet && pick ? pick.id : undefined);
   const openTradeTab = (): void => {
     sideTab.value = 'trade';
     dialog.value = null;
   };
-  const pickPx = pick ? prices.current.get(pick.id) : undefined;
+  const pickPx = pick ? pxOf(pick.id, pick.strike, pick.side) : undefined;
   const watched = pick ? isWatched(ws, pick.id) : false;
-  const futPx = chain?.fut ? prices.current.get(chain.fut.id) : undefined;
+  const futPx = chain?.fut ? pxOf(chain.fut.id, undefined, 'FUT') : undefined;
   const label = (p: Pick): string => (chain ? `${chain.underlying} ${expiryShort(chain.expiry)} ${p.side === 'FUT' ? 'FUT' : `${strikeLabel(p.strike as number)} ${p.side}`}` : p.id);
+
+  const toggleBasketLeg = (leg: ChainLeg, right: 'CE' | 'PE', strike: number, orderSide: 'BUY' | 'SELL'): void => {
+    setBasket((prev) => {
+      const next = new Map(prev);
+      const cur = next.get(leg.id);
+      if (cur && cur.side === orderSide) next.delete(leg.id);
+      else next.set(leg.id, { id: leg.id, side: orderSide, right, strike, lot: leg.lot, lots: cur?.lots ?? 1 });
+      return next;
+    });
+  };
+  const setBasketLots = (id: string, lots: number): void => {
+    setBasket((prev) => {
+      const cur = prev.get(id);
+      if (!cur) return prev;
+      const next = new Map(prev);
+      next.set(id, { ...cur, lots: Math.max(1, Math.floor(lots)) });
+      return next;
+    });
+  };
+  const basketList = [...basket.values()];
+  const basketBuyCount = basketList.filter((l) => l.side === 'BUY').length;
+  const basketSellCount = basketList.filter((l) => l.side === 'SELL').length;
+  const jumpAtm = (): void => {
+    tableRef.current?.querySelector<HTMLElement>('[data-atm="1"]')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  };
+  const executeBasket = async (): Promise<void> => {
+    if (basketList.length === 0 || executing) return;
+    // Execute BUY legs FIRST for hedge margin, then SELL legs
+    const ordered = [...basketList].sort((a, b) => (a.side === b.side ? a.strike - b.strike : a.side === 'BUY' ? -1 : 1));
+    const activeMode = tradeMode.value;
+    if (activeMode === 'paper') {
+      const items = ordered.map((l) => {
+        const px = pxOf(l.id, l.strike, l.right)?.ltp;
+        return {
+          req: { sym: l.id, side: l.side, qty: l.lots * l.lot, price: 0, product: 'DELIVERY' as const, type: 'MARKET' as const, lot: l.lot, mpx: l.strike },
+          last: px,
+        };
+      });
+      const r = paperBook.placeMany(items);
+      if (r.ok) {
+        toast('Basket executed (Paper)', `${ordered.length} leg${ordered.length === 1 ? '' : 's'} filled (${basketBuyCount}B · ${basketSellCount}S)`, 'info', 6000);
+        setBasket(new Map());
+      } else {
+        toast('Basket refused (Paper)', r.message, 'warn', 8000);
+      }
+      return;
+    }
+    setExecuting(true);
+    try {
+      const st = await refreshTradeStatus();
+      if (!st?.enabled) {
+        toast('Live trading unavailable', 'Live orders are switched off on this server.', 'warn', 8000);
+        return;
+      }
+      if (!st.networkReady) {
+        toast('Static IP required', st.networkMessage ?? 'Configure your static IP in Connect.', 'warn', 8000);
+        return;
+      }
+      if (!st.armed) await tradeApi.arm(true, true);
+      const okIds: string[] = [];
+      const errors: string[] = [];
+      for (const l of ordered) {
+        const ltp = pxOf(l.id, l.strike, l.right)?.ltp;
+        if (!ltp || !(ltp > 0)) {
+          errors.push(`${strikeLabel(l.strike)} ${l.right}: no price`);
+          continue;
+        }
+        const limitPx = Math.round(ltp / 0.05) * 0.05;
+        try {
+          await tradeApi.place({ sym: l.id, side: l.side, qty: l.lots * l.lot, price: Number(limitPx.toFixed(2)), product: 'DELIVERY' });
+          okIds.push(l.id);
+        } catch (e) {
+          errors.push(`${strikeLabel(l.strike)} ${l.right}: ${errText(e)}`);
+        }
+      }
+      if (okIds.length > 0) {
+        setBasket((prev) => {
+          const next = new Map(prev);
+          for (const id of okIds) next.delete(id);
+          return next;
+        });
+        void refreshLiveLists();
+      }
+      if (errors.length === 0) toast('Basket executed (Live)', `${okIds.length} leg${okIds.length === 1 ? '' : 's'} sent to broker (BUY first)`, 'info', 8000);
+      else toast(`Basket: ${okIds.length} sent, ${errors.length} failed`, errors.join(' · '), 'warn', 10000);
+    } catch (e) {
+      toast('Basket failed', errText(e), 'error', 8000);
+    } finally {
+      setExecuting(false);
+      void refreshTradeStatus();
+    }
+  };
 
   const openChart = (): void => {
     if (!pick) return;
@@ -253,13 +453,6 @@ function Chain({ underlying, onBack, onOpenOrders, embedded = false }: { underly
     else if (isWatched(workspace.value, pick.id)) toast('Added to the watchlist', label(pick));
     else toast('Watchlist is full', 'Make another list or remove a symbol first', 'warn');
   };
-
-  const lot = chain?.fut?.lot ?? rows.find((r) => r.ce)?.ce?.lot;
-  const oiRows = byStrike(oi);
-  const oiMax = oi ? barMax(oi.rows, 'oi') : 1;
-  const peakCe = oi ? peakStrike(oi.rows, 'ce') : undefined;
-  const peakPe = oi ? peakStrike(oi.rows, 'pe') : undefined;
-  const withOi = view === 'chain' && !!oi;
 
   const money = (cell: 'CE' | 'PE', r: ChainRow): boolean => {
     const s = spotPx?.ltp;
@@ -345,8 +538,28 @@ function Chain({ underlying, onBack, onOpenOrders, embedded = false }: { underly
             </div>
           ) : null}
           <span class="grow" />
+          {view === 'chain' ? (
+            <>
+              <button
+                type="button"
+                class={`btn oc-basket-toggle${basketMode ? ' on' : ''}`}
+                data-testid="chain-basket-toggle"
+                aria-pressed={basketMode}
+                onClick={() => {
+                  setBasketMode((v) => !v);
+                  if (!basketMode) setPick(null);
+                }}
+              >
+                <ShoppingBasket size={13} />
+                <span>{basketMode ? `Basket: ON${basketList.length ? ` · ${basketList.length}` : ''}` : 'Basket'}</span>
+              </button>
+              <button type="button" class="btn oc-jump-atm" data-testid="chain-jump-atm" title="Scroll to ATM strike" onClick={jumpAtm}>
+                <Crosshair size={13} /> ATM
+              </button>
+            </>
+          ) : null}
           {oi ? (
-            <span class="upd" data-testid="oi-updated" title="Open interest is a snapshot from your broker; it refreshes about every 45 seconds">
+            <span class="upd" data-testid="oi-updated" title="Open interest is a snapshot from your broker; it refreshes about every 20 seconds">
               OI <span class="oc-asof">as of </span>
               {clockLabel(oi.at)}
               {oi.partial ? <span class="oc-part">{` · ${oi.rows.length} strikes near the money`}</span> : null}
@@ -412,55 +625,78 @@ function Chain({ underlying, onBack, onOpenOrders, embedded = false }: { underly
                   {withOi ? <div class="oc-th pe">OI</div> : null}
                 </div>
                 {rows.length === 0 ? <div class="empty">No strikes are listed for this expiry — only the future.</div> : null}
-                {rows.map((r, i) => (
-                  <div key={r.strike} class={`oc-row${withOi ? ' with-oi' : ''}${i === atm ? ' atm' : ''}${i >= win.from && i <= win.to ? ' live' : ''}`} data-atm={i === atm ? '1' : undefined} data-strike={r.strike}>
-                    {withOi ? <OiCell leg={oiRows.get(r.strike)?.ce} side="ce" max={oiMax} unit={unit} lot={lot} strike={r.strike} tag={r.strike === peakCe ? 'R' : undefined} /> : null}
-                    <Cell leg={r.ce} side="CE" strike={r.strike} px={r.ce ? prices.current.get(r.ce.id) : undefined} itm={money('CE', r)} picked={pick?.id === r.ce?.id} onPick={picked} />
-                    <div class="oc-strike">{strikeLabel(r.strike)}</div>
-                    <Cell leg={r.pe} side="PE" strike={r.strike} px={r.pe ? prices.current.get(r.pe.id) : undefined} itm={money('PE', r)} picked={pick?.id === r.pe?.id} onPick={picked} />
-                    {withOi ? <OiCell leg={oiRows.get(r.strike)?.pe} side="pe" max={oiMax} unit={unit} lot={lot} strike={r.strike} tag={r.strike === peakPe ? 'S' : undefined} /> : null}
-                  </div>
-                ))}
+                {rows.map((r, i) => {
+                  const cePx = pxOf(r.ce?.id, r.strike, 'CE');
+                  const pePx = pxOf(r.pe?.id, r.strike, 'PE');
+                  return (
+                    <div key={r.strike} class={`oc-row${withOi ? ' with-oi' : ''}${basketMode ? ' basket' : ''}${i === atm ? ' atm' : ''}${cePx || pePx || (i >= win.from && i <= win.to) ? ' live' : ''}`} data-atm={i === atm ? '1' : undefined} data-strike={r.strike}>
+                      {withOi ? <OiCell leg={oiRows.get(r.strike)?.ce} side="ce" max={oiMax} unit={unit} lot={lot} strike={r.strike} tag={r.strike === peakCe ? 'R' : undefined} /> : null}
+                      <Cell leg={r.ce} side="CE" strike={r.strike} px={cePx} itm={money('CE', r)} picked={pick?.id === r.ce?.id} onPick={picked} basketMode={basketMode} basketLeg={r.ce ? basket.get(r.ce.id) : undefined} onToggleBasket={toggleBasketLeg} onSetLots={setBasketLots} />
+                      <div class="oc-strike">{strikeLabel(r.strike)}</div>
+                      <Cell leg={r.pe} side="PE" strike={r.strike} px={pePx} itm={money('PE', r)} picked={pick?.id === r.pe?.id} onPick={picked} basketMode={basketMode} basketLeg={r.pe ? basket.get(r.pe.id) : undefined} onToggleBasket={toggleBasketLeg} onSetLots={setBasketLots} />
+                      {withOi ? <OiCell leg={oiRows.get(r.strike)?.pe} side="pe" max={oiMax} unit={unit} lot={lot} strike={r.strike} tag={r.strike === peakPe ? 'S' : undefined} /> : null}
+                    </div>
+                  );
+                })}
               </>
             )}
           </>
         ) : null}
       </div>
 
-      {view === 'chain' ? (
-      <div class={`oc-sel${pick ? ' has' : ''}`} data-testid="chain-sel">
-        {pick ? (
-          <>
-            <div style="min-width:0;flex:1">
-              <div class="t" data-testid="chain-sel-title">
-                {label(pick)}
-              </div>
-              <div class="d num">
-                lot {pick.lot}
-                {pickPx ? ` · ${formatPrice(pickPx.ltp, 2)}` : ''}
-                {perLot(pickPx?.ltp, pick.lot) !== undefined ? ` · ₹${formatPrice(perLot(pickPx?.ltp, pick.lot), 2)} per lot` : ''}
-              </div>
-            </div>
-            <div class="oc-btns">
-              <button class="btn oc-buy" data-testid="chain-buy" disabled={pick.side === 'FUT'} title={pick.side === 'FUT' ? 'Futures orders are not available yet' : `Buy ${label(pick)}`} onClick={() => setSheet('BUY')}>
-                Buy
-              </button>
-              <button class="btn oc-sell" data-testid="chain-sell" disabled={pick.side === 'FUT'} title={pick.side === 'FUT' ? 'Futures orders are not available yet' : `Sell ${label(pick)}`} onClick={() => setSheet('SELL')}>
-                Sell
-              </button>
-              <button class="btn" data-testid="chain-open" onClick={openChart}>
-                Chart
-              </button>
-              <button class={`btn${watched ? ' on' : ''}`} data-testid="chain-watch" onClick={watch} aria-pressed={watched}>
-                <Star size={14} fill={watched ? 'currentColor' : 'none'} /> {watched ? 'Watching' : 'Watch'}
-              </button>
-            </div>
-          </>
-        ) : (
-          <div class="d" style="flex:1">
-            Tap a price to pick a contract.
+      {/* Floating Basket execution bar (BUY legs execute first for hedge margin) */}
+      {view === 'chain' && basketList.length > 0 ? (
+        <div class="oc-basket-bar" data-testid="chain-basket-bar">
+          <div class="oc-bb-icon" aria-hidden="true">
+            <ShoppingBasket size={16} />
           </div>
-        )}
+          <div class="oc-bb-info">
+            <div class="t">
+              {basketList.length} Leg{basketList.length === 1 ? '' : 's'} Selected ({basketBuyCount}B · {basketSellCount}S)
+              <span class={`tm-pill sm ${tradeMode.value}`}>{tradeMode.value === 'live' ? 'LIVE' : 'PAPER'}</span>
+            </div>
+            <div class="d">BUY legs execute first for hedge margin</div>
+          </div>
+          <div class="oc-bb-acts">
+            <button type="button" class="btn sm" data-testid="chain-basket-clear" disabled={executing} onClick={() => setBasket(new Map())}>
+              Clear
+            </button>
+            <button type="button" class="btn oc-bb-exec" data-testid="chain-basket-exec" disabled={executing} onClick={() => void executeBasket()}>
+              {executing ? 'Executing…' : 'Execute Basket'}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Single-contract action bar (only shown when a contract is tapped outside Basket mode) */}
+      {view === 'chain' && !basketMode && pick ? (
+      <div class="oc-sel has" data-testid="chain-sel">
+        <>
+          <div style="min-width:0;flex:1">
+            <div class="t" data-testid="chain-sel-title">
+              {label(pick)}
+            </div>
+            <div class="d num">
+              lot {pick.lot}
+              {pickPx ? ` · ${formatPrice(pickPx.ltp, 2)}` : ''}
+              {perLot(pickPx?.ltp, pick.lot) !== undefined ? ` · ₹${formatPrice(perLot(pickPx?.ltp, pick.lot), 2)} per lot` : ''}
+            </div>
+          </div>
+          <div class="oc-btns">
+            <button class="btn oc-buy" data-testid="chain-buy" disabled={pick.side === 'FUT'} title={pick.side === 'FUT' ? 'Futures orders are not available yet' : `Buy ${label(pick)}`} onClick={() => setSheet('BUY')}>
+              Buy
+            </button>
+            <button class="btn oc-sell" data-testid="chain-sell" disabled={pick.side === 'FUT'} title={pick.side === 'FUT' ? 'Futures orders are not available yet' : `Sell ${label(pick)}`} onClick={() => setSheet('SELL')}>
+              Sell
+            </button>
+            <button class="btn" data-testid="chain-open" onClick={openChart}>
+              Chart
+            </button>
+            <button class={`btn${watched ? ' on' : ''}`} data-testid="chain-watch" onClick={watch} aria-pressed={watched}>
+              <Star size={14} fill={watched ? 'currentColor' : 'none'} /> {watched ? 'Watching' : 'Watch'}
+            </button>
+          </div>
+        </>
       </div>
       ) : null}
 
@@ -485,30 +721,15 @@ function Chain({ underlying, onBack, onOpenOrders, embedded = false }: { underly
         </div>
       ) : null}
 
-      <div class={`oc-note${noteOpen ? ' open' : ''}`} data-testid="chain-note">
-        <div class="oc-spans" role="group" aria-label="Strikes with live prices">
-          <span>Live prices ±</span>
-          {SPANS.map((n) => (
-            <button
-              key={n}
-              class={span === n ? 'on' : ''}
-              aria-pressed={span === n}
-              onClick={() => {
-                denied.current.clear();
-                setSpan(n);
-              }}
-            >
-              {n}
-            </button>
-          ))}
-          <span>strikes around the money</span>
+      {noteOpen ? (
+        <div class="oc-note open" data-testid="chain-note">
+          <div class="muted">
+            {limited ? 'The connection holds only so many live prices at once (the chart and watchlist share them), so nearby strikes fall back to the latest quote snapshot. ' : ''}
+            {oi?.partial ? `OI & snapshot prices cover the ${oi.rows.length} strikes nearest the money. ` : ''}
+            Use <b>Basket</b> to pick multiple Buy / Sell legs and execute BUY legs first for hedge margin (Paper or Live mode from Settings).
+          </div>
         </div>
-        <div class="muted">
-          {limited ? 'The connection holds only so many live prices at once (the chart and watchlist share them), so fewer strikes are streaming. ' : ''}
-          {oi?.partial ? `Open interest covers the ${oi.rows.length} strikes nearest the money (the broker limits how many it answers for). ` : ''}
-          OI is a snapshot from your broker, not a stream (R = most call OI, S = most put OI). Greeks are not shown. Tap a price, then Buy or Sell, to trade an option (Paper by default). Futures can be charted and watched, not ordered.
-        </div>
-      </div>
+      ) : null}
     </>
   );
 }
