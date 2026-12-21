@@ -420,8 +420,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides?: Hub
       spreadMs: 700,
     },
     trade: {
-      enabled: flag(env, 'TRADING_ENABLED'),
-      allowDirect: flag(env, 'TRADE_ALLOW_DIRECT'),
+      enabled: !/^(0|false|no|off)$/i.test(str(env, 'TRADING_ENABLED') ?? ''),
+      allowDirect: !/^(0|false|no|off)$/i.test(str(env, 'TRADE_ALLOW_DIRECT') ?? ''),
       allowPrivateProxy: flag(env, 'TRADE_ALLOW_PRIVATE_PROXY'),
       ipEchoUrl: parseUrl('IP_ECHO_URL', str(env, 'IP_ECHO_URL') ?? 'https://api.ipify.org?format=json', ['https:', 'http:']).toString(),
       maxQty: int(env, 'TRADE_MAX_QTY', 500, 1, 1_000_000),

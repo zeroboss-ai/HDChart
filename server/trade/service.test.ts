@@ -95,7 +95,7 @@ async function rig(over: HubConfigOverrides['trade'] & { noBackend?: boolean } =
     },
     ...(over.noBackend ? {} : { trade: backend }),
   } as unknown as BrokerLink;
-  const cfg = loadConfig({ TRADING_ENABLED: envOn ? '1' : '0', TRADE_ALLOW_PRIVATE_PROXY: '1', IP_ECHO_URL: 'http://echo.test/ip' }, { trade: over });
+  const cfg = loadConfig({ TRADING_ENABLED: envOn ? '1' : '0', TRADE_ALLOW_DIRECT: '0', TRADE_ALLOW_PRIVATE_PROXY: '1', IP_ECHO_URL: 'http://echo.test/ip' }, { trade: over });
   const direct = (async (u: string) => (String(u).includes('echo.test') ? new Response(JSON.stringify({ ip: DIRECT_IP })) : new Response('direct', { status: 200 }))) as unknown as typeof fetch;
   const svc = new TradeService({ cfg, log: silentLogger, now: () => now, fetchImpl: direct });
   const s = new PersonalSession('sid', link, now, () => {});

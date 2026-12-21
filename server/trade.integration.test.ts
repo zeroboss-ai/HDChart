@@ -47,7 +47,7 @@ async function setup(env: Record<string, string> = {}): Promise<Rig> {
     {
       PORT: '0', HOST: '127.0.0.1', DATA_DIR: dir, DIST_DIR: path.join(dir, 'x'), INSTRUMENT_MASTER_FILE: path.join(dir, 'missing.json'), DELAYED_FEED: '0',
       GROWW_API_BASE: 'http://broker.test', GROWW_INSTRUMENTS_URL: 'http://broker.test/instrument.csv', IP_ECHO_URL: 'http://broker.test/ip',
-      TRADING_ENABLED: '1', TRADE_ALLOW_PRIVATE_PROXY: '1', ...env,
+      TRADING_ENABLED: '1', TRADE_ALLOW_DIRECT: '0', TRADE_ALLOW_PRIVATE_PROXY: '1', ...env,
     } as NodeJS.ProcessEnv,
     { timing: { pollMs: 30, restTimeoutMs: 3000, marketCheckMs: 3_600_000, clientPingMs: 3_600_000 } as never, limits: { connectPerMin: 100, connectPerAccount10Min: 100 } as never },
   );
