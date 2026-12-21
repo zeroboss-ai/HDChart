@@ -26,7 +26,8 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
  */
 export function angelOiSource(rest: AngelRest, src: TokenSource, gapMs = 1_100): OiSource {
   let cacheDay = -1;
-  const prevCache = new Map<string, number | null>(); // key = exchange|token → prev close OI (or null if empty)
+  const prevCache = new Map<string, number | null>(); // key = exchange|token → prev close OI (or null if broker confirmed empty)
+  const attempts = new Map<string, number>();
   const queued = new Set<string>();
   const queue: { exchange: string; token: string; key: string }[] = [];
   let pumping = false;
@@ -37,6 +38,7 @@ export function angelOiSource(rest: AngelRest, src: TokenSource, gapMs = 1_100):
     if (d !== cacheDay) {
       cacheDay = d;
       prevCache.clear();
+      attempts.clear();
       queued.clear();
       queue.length = 0;
       disabledUntil = 0;
@@ -55,6 +57,7 @@ export function angelOiSource(rest: AngelRest, src: TokenSource, gapMs = 1_100):
           const tok = await src.get();
           const v = await rest.prevCloseOi(tok, item.exchange, item.token, Date.now());
           prevCache.set(item.key, v ?? null);
+          attempts.delete(item.key);
         } catch (e) {
           if (e instanceof BrokerError && e.kind === 'auth') {
             src.invalidate('prev OI auth failure');
@@ -65,13 +68,21 @@ export function angelOiSource(rest: AngelRest, src: TokenSource, gapMs = 1_100):
             // Put back and pause briefly so normal chart/quote calls keep working smoothly
             queue.unshift(item);
             queued.add(item.key);
-            await sleep(2_500);
+            await sleep(2_000);
             continue;
           }
-          // Non-rate error on one contract: do not hammer the endpoint
-          prevCache.set(item.key, null);
+          // Transient error (network / 5xx): retry up to 2 times before skipping
+          const tries = (attempts.get(item.key) ?? 0) + 1;
+          attempts.set(item.key, tries);
+          if (tries < 3) {
+            queue.push(item);
+            queued.add(item.key);
+            await sleep(600);
+          } else {
+            prevCache.set(item.key, null);
+          }
         }
-        if (queue.length > 0) await sleep(420);
+        if (queue.length > 0) await sleep(350);
       }
     } finally {
       pumping = false;
