@@ -1,5 +1,5 @@
 import { useEffect } from 'preact/hooks';
-import { BarChart3, CandlestickChart, Gauge, Layers, List, Settings } from 'lucide-preact';
+import { BarChart3, CandlestickChart, Gauge, Layers, List, Settings, X } from 'lucide-preact';
 import { applyAppearance } from '../state/appearance';
 import { display } from '../state/display';
 import { workspace } from '../state/workspace';
@@ -27,7 +27,20 @@ function Toasts() {
     <div class="toasts" role="status" aria-live="polite">
       {list.map((t) => (
         <div key={t.id} class={`toast ${t.kind}`} onClick={() => dismissToast(t.id)}>
-          <b>{t.title}</b>
+          <div class="toast-head">
+            <b>{t.title}</b>
+            <button
+              type="button"
+              class="toast-x"
+              aria-label="Dismiss"
+              onClick={(e) => {
+                e.stopPropagation();
+                dismissToast(t.id);
+              }}
+            >
+              <X size={13} />
+            </button>
+          </div>
           {t.body ? <span class="muted">{t.body}</span> : null}
           {t.action ? (
             <button

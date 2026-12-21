@@ -2,7 +2,7 @@
 // dragged to; the screen layout (which panels, where, how big) is the Dock's business (Dock.tsx).
 
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { Crosshair, Minus, Plus } from 'lucide-preact';
+import { Crosshair, Minus, Plus, ShoppingBasket } from 'lucide-preact';
 import type { PriceLineSpec } from '../../chart/controller';
 import { formatPrice } from '../../chart/format';
 import { expiryShort, strikeLabel } from '../../data/fno';
@@ -15,7 +15,7 @@ import { missingPick, planTicket, TICKET_MODES, WING_ROWS, wingsAllowed, type Ti
 import { ChartPanel } from '../ChartPanel';
 import { Trouble, useOiUnit } from '../fnoShared';
 import { OiCell, OiChart, OiChartControls, type OiMode } from '../OiPanels';
-import { Cell, type Pick } from '../OptionChain';
+import { Cell, useBasket, type Pick } from '../OptionChain';
 import { data, ensureSymbol, setPanelSymbol, toast, useSymbol } from '../store';
 import { paperBook, paperTick, tradeMode } from '../trade';
 import { PayoffChart, StraddleLine, useSize } from './charts';
@@ -134,6 +134,7 @@ function ChainBody() {
   const peakCe = t.oi ? peakStrike(t.oi.rows, 'ce') : undefined;
   const peakPe = t.oi ? peakStrike(t.oi.rows, 'pe') : undefined;
   const withOi = !!t.oi;
+  const { basketMode, setBasketMode, basket, basketList, toggleBasketLeg, setBasketLots, resetBasket, renderBar, renderPopup } = useBasket(chain, (id) => t.px(id));
 
   // what is held at each contract, in lots
   const held = useMemo(() => {
@@ -153,7 +154,10 @@ function ChainBody() {
     centred.current = key;
     centre();
   }, [t.atm, chain]);
-  useEffect(() => setPicks({}), [chain.underlying, chain.expiry]);
+  useEffect(() => {
+    setPicks({});
+    resetBasket();
+  }, [chain.underlying, chain.expiry]);
 
   const label = (strike: number, side: 'CE' | 'PE'): string => `${chain.underlying} ${expiryShort(chain.expiry)} ${strikeLabel(strike)} ${side}`;
   const spotLtp = t.spot?.ltp;
@@ -212,18 +216,32 @@ function ChainBody() {
   const cashText = (v: number | undefined): string => (v === undefined ? '' : v >= 0 ? ` · collect ₹${inr(v)}` : ` · pay ₹${inr(-v)}`);
   return (
     <div class="tw-chain">
-      <div class="oc-exp" role="tablist" aria-label="Expiry">
-        {chain.expiries.map((e) => (
-          <button key={e} role="tab" aria-selected={e === chain.expiry} class={e === chain.expiry ? 'on' : ''} data-testid={`tm-exp-${e}`} onClick={() => t.setExpiry(e)}>
-            {expiryShort(e)}
+      <div class="tm-chain-top">
+        <div class="oc-exp" role="tablist" aria-label="Expiry">
+          {chain.expiries.map((e) => (
+            <button key={e} role="tab" aria-selected={e === chain.expiry} class={e === chain.expiry ? 'on' : ''} data-testid={`tm-exp-${e}`} onClick={() => t.setExpiry(e)}>
+              {expiryShort(e)}
+            </button>
+          ))}
+        </div>
+        <div class="tm-chain-acts">
+          <button
+            type="button"
+            class={`btn oc-basket-toggle${basketMode ? ' on' : ''}`}
+            data-testid="tm-basket-toggle"
+            aria-pressed={basketMode}
+            onClick={() => setBasketMode((v) => !v)}
+          >
+            <ShoppingBasket size={13} />
+            <span>{basketMode ? `Basket: ON${basketList.length ? ` · ${basketList.length}` : ''}` : 'Basket'}</span>
           </button>
-        ))}
-        <button class="tw-mini" title="Scroll to the money strike" aria-label="Scroll to the money strike" onClick={centre}>
-          <Crosshair size={14} />
-        </button>
+          <button class="tw-mini" title="Scroll to the money strike" aria-label="Scroll to the money strike" onClick={centre}>
+            <Crosshair size={14} />
+          </button>
+        </div>
       </div>
       <div class="oc-table" ref={boxRef} data-testid="tm-chain-table">
-        <div class={`oc-row oc-hdr${withOi ? ' with-oi' : ''}`} aria-hidden="true">
+        <div class={`oc-row oc-hdr${withOi ? ' with-oi' : ''}${basketMode ? ' basket' : ''}`} aria-hidden="true">
           {withOi ? <div class="oc-th ce">OI</div> : null}
           <div class="oc-th ce">CALL</div>
           <div class="oc-th">STRIKE</div>
@@ -234,10 +252,12 @@ function ChainBody() {
         {rows.map((r, i) => {
           const hc = r.ce ? held.get(r.ce.id) : undefined;
           const hp = r.pe ? held.get(r.pe.id) : undefined;
+          const cePx = r.ce ? t.px(r.ce.id) : undefined;
+          const pePx = r.pe ? t.px(r.pe.id) : undefined;
           return (
-            <div key={r.strike} class={`oc-row${withOi ? ' with-oi' : ''}${i === t.atm ? ' atm' : ''}${i >= t.win.from && i <= t.win.to ? ' live' : ''}`} data-atm={i === t.atm ? '1' : undefined} data-strike={r.strike}>
+            <div key={r.strike} class={`oc-row${withOi ? ' with-oi' : ''}${basketMode ? ' basket' : ''}${i === t.atm ? ' atm' : ''}${cePx || pePx || (i >= t.win.from && i <= t.win.to) ? ' live' : ''}`} data-atm={i === t.atm ? '1' : undefined} data-strike={r.strike}>
               {withOi ? <OiCell leg={oiRows.get(r.strike)?.ce} side="ce" max={oiMax} unit={unit} lot={t.lot} strike={r.strike} tag={r.strike === peakCe ? 'R' : undefined} /> : null}
-              <Cell leg={r.ce} side="CE" strike={r.strike} px={r.ce ? t.px(r.ce.id) : undefined} itm={money('CE', r.strike)} picked={isPicked(r.strike, 'CE')} onPick={onPick} />
+              <Cell leg={r.ce} side="CE" strike={r.strike} px={cePx} itm={money('CE', r.strike)} picked={isPicked(r.strike, 'CE')} onPick={onPick} basketMode={basketMode} basketLeg={r.ce ? basket.get(r.ce.id) : undefined} onToggleBasket={toggleBasketLeg} onSetLots={setBasketLots} />
               <div class="oc-strike">
                 {hc ? (
                   <i class={`pos ce ${hc > 0 ? 'long' : 'short'}`} title={`${hc > 0 ? 'Long' : 'Short'} ${Math.abs(hc)} in this call`}>
@@ -251,12 +271,13 @@ function ChainBody() {
                   </i>
                 ) : null}
               </div>
-              <Cell leg={r.pe} side="PE" strike={r.strike} px={r.pe ? t.px(r.pe.id) : undefined} itm={money('PE', r.strike)} picked={isPicked(r.strike, 'PE')} onPick={onPick} />
+              <Cell leg={r.pe} side="PE" strike={r.strike} px={pePx} itm={money('PE', r.strike)} picked={isPicked(r.strike, 'PE')} onPick={onPick} basketMode={basketMode} basketLeg={r.pe ? basket.get(r.pe.id) : undefined} onToggleBasket={toggleBasketLeg} onSetLots={setBasketLots} />
               {withOi ? <OiCell leg={oiRows.get(r.strike)?.pe} side="pe" max={oiMax} unit={unit} lot={t.lot} strike={r.strike} tag={r.strike === peakPe ? 'S' : undefined} /> : null}
             </div>
           );
         })}
       </div>
+      {basketMode ? renderBar() : (
       <div class="tk" data-testid="tm-chain-sel">
         <div class="tk-top">
           <div class="tm-seg" role="group" aria-label="What to trade">
@@ -323,6 +344,8 @@ function ChainBody() {
           </button>
         </div>
       </div>
+      )}
+      {renderPopup()}
     </div>
   );
 }

@@ -125,9 +125,9 @@ function OrderDialog({ target }: { target: OrderTarget }) {
   const sym = useSymbol(target.id);
   const px = t.ltp(target.id);
   return (
-    <Dialog title={`${target.side === 'BUY' ? 'Buy' : 'Sell'} · ${target.label}`} onClose={closeTraderDialog}>
+    <Dialog side title={`${target.side === 'BUY' ? 'Buy' : 'Sell'} · ${target.label}`} onClose={closeTraderDialog}>
       <div class="tm-order" data-testid="tm-order">
-        <div class="d num muted" style="padding:2px 14px 6px">
+        <div class="d num muted" style="padding:2px 12px 4px">
           lot {target.lot}
           {px !== undefined ? ` · ${formatPrice(px, 2)}` : ''}
         </div>

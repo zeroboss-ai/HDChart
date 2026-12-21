@@ -227,7 +227,24 @@ export function TraderSession({ children }: { children: ComponentChildren }) {
   const fut = chain?.fut ? prices.current.get(chain.fut.id) : undefined;
   const atm = nearestStrike(rows as ChainRow[], spot?.ltp ?? fut?.ltp);
   const held = lastPrices.value; // (read here so a paper price moving re-renders the panels that show positions)
-  const px = (id: string): Px | undefined => prices.current.get(id) ?? (held[id] !== undefined ? { ltp: held[id] } : undefined);
+  // Fallback map from the OI snapshot so ALL strikes (not just the live WS window) show real LTP prices.
+  const oiPx = new Map<string, Px>();
+  if (oi) {
+    if (chain?.fut?.id && oi.fut?.ltp && oi.fut.ltp > 0) oiPx.set(chain.fut.id, { ltp: oi.fut.ltp, pc: oi.fut.pc });
+    const byS = new Map(oi.rows.map((o) => [o.strike, o]));
+    for (const r of rows) {
+      const o = byS.get(r.strike);
+      if (!o) continue;
+      if (r.ce?.id && o.ce?.ltp && o.ce.ltp > 0) oiPx.set(r.ce.id, { ltp: o.ce.ltp, pc: o.ce.pc });
+      if (r.pe?.id && o.pe?.ltp && o.pe.ltp > 0) oiPx.set(r.pe.id, { ltp: o.pe.ltp, pc: o.pe.pc });
+    }
+  }
+  const px = (id: string): Px | undefined => {
+    const live = prices.current.get(id);
+    if (live && live.ltp > 0) return live;
+    if (held[id] !== undefined && held[id] > 0) return { ltp: held[id] };
+    return oiPx.get(id);
+  };
   const ltp = (id: string): number | undefined => px(id)?.ltp;
   const straddle = atmStraddlePrice(rows as ChainRow[], atm, ltp);
   const lot = chain?.fut?.lot ?? rows.find((r) => r.ce)?.ce?.lot;

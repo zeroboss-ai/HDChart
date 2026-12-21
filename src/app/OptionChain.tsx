@@ -6,7 +6,7 @@
 // watched but not ordered.
 
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { ChevronLeft, Crosshair, Info, ShoppingBasket, Star } from 'lucide-preact';
+import { ChevronLeft, Crosshair, Info, Minus, Plus, ShoppingBasket, Star, X } from 'lucide-preact';
 import type { ChainLeg, ChainRow, FnoChain } from '../../shared/protocol';
 import { formatPct, formatPrice } from '../chart/format';
 import { expiryShort, liveIds, liveWindow, nearestStrike, nextCentre, perLot, strikeLabel, underlyingOf } from '../data/fno';
@@ -40,6 +40,408 @@ export interface BasketLeg {
 }
 const DEFAULT_SPAN = 6;
 const BASKET_LOT_OPTS = [1, 2, 3, 4, 5, 10] as const;
+const roundTick = (n: number, tick = 0.05): number => Number((Math.round(n / tick) * tick).toFixed(2));
+const legSymbol = (id: string, under: string, expiry: string, strike: number, right: 'CE' | 'PE'): string => {
+  const after = id.split(':')[1];
+  if (after && after.length <= 28) return after;
+  return `${under} ${expiryShort(expiry)} ${strikeLabel(strike)} ${right}`;
+};
+
+/** Shared Basket Mode state & execution popup used by BOTH the Option Chain tab/dialog AND Trader Mode's Option Chain panel. */
+export function useBasket(chain: { underlying: string; expiry: string } | null, pxOf: (id: string, strike: number, right: 'CE' | 'PE') => Px | undefined) {
+  const [basketMode, setBasketMode] = useState(false);
+  const [basket, setBasket] = useState<Map<string, BasketLeg>>(() => new Map());
+  const [basketOpen, setBasketOpen] = useState(false);
+  const [basketProduct, setBasketProduct] = useState<'DELIVERY' | 'INTRADAY'>('DELIVERY');
+  const [basketType, setBasketType] = useState<'MARKET' | 'LIMIT'>('MARKET');
+  const [basketLimits, setBasketLimits] = useState<Record<string, string>>({});
+  const [executing, setExecuting] = useState(false);
+
+  const resetBasket = (): void => {
+    setBasket(new Map());
+    setBasketOpen(false);
+    setBasketLimits({});
+  };
+  const toggleBasketLeg = (leg: ChainLeg, right: 'CE' | 'PE', strike: number, orderSide: 'BUY' | 'SELL'): void => {
+    setBasket((prev) => {
+      const next = new Map(prev);
+      const cur = next.get(leg.id);
+      if (cur && cur.side === orderSide) next.delete(leg.id);
+      else next.set(leg.id, { id: leg.id, side: orderSide, right, strike, lot: leg.lot, lots: cur?.lots ?? 1 });
+      return next;
+    });
+  };
+  const setBasketLots = (id: string, lots: number): void => {
+    setBasket((prev) => {
+      const cur = prev.get(id);
+      if (!cur) return prev;
+      const next = new Map(prev);
+      next.set(id, { ...cur, lots: Math.max(1, Math.floor(lots)) });
+      return next;
+    });
+  };
+  const removeBasketLeg = (id: string): void => {
+    setBasket((prev) => {
+      const next = new Map(prev);
+      next.delete(id);
+      if (next.size === 0) setBasketOpen(false);
+      return next;
+    });
+    setBasketLimits((prev) => {
+      if (!(id in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[id];
+      return copy;
+    });
+  };
+  const basketList = [...basket.values()];
+  // BUY legs first for hedge margin benefit, then SELL legs
+  const basketOrdered = [...basketList].sort((a, b) => (a.side === b.side ? a.strike - b.strike : a.side === 'BUY' ? -1 : 1));
+  const basketBuyCount = basketList.filter((l) => l.side === 'BUY').length;
+  const basketSellCount = basketList.filter((l) => l.side === 'SELL').length;
+
+  const seedBasketLimits = (legs: BasketLeg[]): void => {
+    setBasketLimits((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const l of legs) {
+        if (next[l.id] !== undefined && next[l.id] !== '') continue;
+        const ltp = pxOf(l.id, l.strike, l.right)?.ltp;
+        if (ltp && ltp > 0) {
+          next[l.id] = roundTick(ltp).toFixed(2);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  };
+  const openBasketPopup = (): void => {
+    if (basketList.length === 0) return;
+    if (basketType === 'LIMIT') seedBasketLimits(basketOrdered);
+    setBasketOpen(true);
+  };
+  const switchBasketType = (next: 'MARKET' | 'LIMIT'): void => {
+    setBasketType(next);
+    if (next === 'LIMIT') seedBasketLimits(basketOrdered);
+  };
+  const limitValueOf = (l: BasketLeg): string => {
+    const raw = basketLimits[l.id];
+    if (raw !== undefined) return raw;
+    const ltp = pxOf(l.id, l.strike, l.right)?.ltp;
+    return ltp && ltp > 0 ? roundTick(ltp).toFixed(2) : '';
+  };
+
+  useEffect(() => {
+    if (!basketOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setBasketOpen(false);
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [basketOpen]);
+
+  const executeBasket = async (): Promise<void> => {
+    if (basketOrdered.length === 0 || executing) return;
+    const activeMode = tradeMode.value;
+    if (activeMode === 'paper') {
+      const items = [];
+      for (const l of basketOrdered) {
+        const ltp = pxOf(l.id, l.strike, l.right)?.ltp;
+        let orderPx = 0;
+        if (basketType === 'LIMIT') {
+          const parsed = Number(limitValueOf(l));
+          if (!Number.isFinite(parsed) || parsed <= 0) {
+            toast('Enter limit price', `${strikeLabel(l.strike)} ${l.right}: limit price must be above 0.`, 'warn', 6000);
+            return;
+          }
+          orderPx = roundTick(parsed);
+        }
+        items.push({
+          req: { sym: l.id, side: l.side, qty: l.lots * l.lot, price: orderPx, product: basketProduct, type: basketType, lot: l.lot, mpx: l.strike },
+          last: ltp,
+        });
+      }
+      const r = paperBook.placeMany(items);
+      if (r.ok) {
+        toast('Basket executed (Paper)', `${basketOrdered.length} leg${basketOrdered.length === 1 ? '' : 's'} ${basketType === 'LIMIT' ? 'placed' : 'filled'} (${basketBuyCount}B · ${basketSellCount}S)`, 'info', 6000);
+        resetBasket();
+      } else {
+        toast('Basket refused (Paper)', r.message, 'warn', 8000);
+      }
+      return;
+    }
+    setExecuting(true);
+    try {
+      const st = await refreshTradeStatus();
+      if (!st?.enabled) {
+        toast('Live trading unavailable', 'Live orders are switched off on this server.', 'warn', 8000);
+        return;
+      }
+      if (!st.networkReady) {
+        toast('Static IP required', st.networkMessage ?? 'Configure your static IP in Connect.', 'warn', 8000);
+        return;
+      }
+      if (!st.armed) await tradeApi.arm(true, true);
+      const okIds: string[] = [];
+      const errors: string[] = [];
+      for (const l of basketOrdered) {
+        let sendPx: number | undefined;
+        if (basketType === 'LIMIT') {
+          const parsed = Number(limitValueOf(l));
+          if (!Number.isFinite(parsed) || parsed <= 0) {
+            errors.push(`${strikeLabel(l.strike)} ${l.right}: invalid limit price`);
+            continue;
+          }
+          sendPx = roundTick(parsed);
+        } else {
+          const ltp = pxOf(l.id, l.strike, l.right)?.ltp;
+          if (!ltp || !(ltp > 0)) {
+            errors.push(`${strikeLabel(l.strike)} ${l.right}: no price`);
+            continue;
+          }
+          sendPx = roundTick(ltp);
+        }
+        try {
+          await tradeApi.place({ sym: l.id, side: l.side, qty: l.lots * l.lot, price: sendPx, product: basketProduct });
+          okIds.push(l.id);
+        } catch (e) {
+          errors.push(`${strikeLabel(l.strike)} ${l.right}: ${errText(e)}`);
+        }
+      }
+      if (okIds.length > 0) {
+        setBasket((prev) => {
+          const next = new Map(prev);
+          for (const id of okIds) next.delete(id);
+          return next;
+        });
+        void refreshLiveLists();
+      }
+      if (errors.length === 0) {
+        toast('Basket executed (Live)', `${okIds.length} leg${okIds.length === 1 ? '' : 's'} sent to broker (BUY first)`, 'info', 8000);
+        setBasketOpen(false);
+        setBasketLimits({});
+      } else {
+        toast(`Basket: ${okIds.length} sent, ${errors.length} failed`, errors.join(' · '), 'warn', 10000);
+      }
+    } catch (e) {
+      toast('Basket failed', errText(e), 'error', 8000);
+    } finally {
+      setExecuting(false);
+      void refreshTradeStatus();
+    }
+  };
+
+  const renderBar = () =>
+    basketList.length > 0 ? (
+      <div class="oc-basket-bar" data-testid="chain-basket-bar">
+        <div class="oc-bb-icon" aria-hidden="true">
+          <ShoppingBasket size={16} />
+        </div>
+        <div class="oc-bb-info">
+          <div class="t">
+            {basketList.length} Leg{basketList.length === 1 ? '' : 's'} Selected ({basketBuyCount}B · {basketSellCount}S)
+            <span class={`tm-pill sm ${tradeMode.value}`}>{tradeMode.value === 'live' ? 'LIVE' : 'PAPER'}</span>
+          </div>
+          <div class="d">BUY legs execute first for hedge margin</div>
+        </div>
+        <div class="oc-bb-acts">
+          <button type="button" class="btn sm" data-testid="chain-basket-clear" disabled={executing} onClick={resetBasket}>
+            Clear
+          </button>
+          <button type="button" class="btn oc-bb-exec" data-testid="chain-basket-exec" disabled={executing} onClick={openBasketPopup}>
+            {executing ? 'Executing…' : 'Execute Basket'}
+          </button>
+        </div>
+      </div>
+    ) : null;
+
+  const renderPopup = () =>
+    basketOpen && basketOrdered.length > 0 && chain ? (
+      <div class="side-pop oc-basket-pop" role="dialog" aria-label="Basket Order Execution" data-testid="basket-exec-pop">
+        <div class="sp-head">
+          <div class="sp-title-wrap">
+            <div class="sp-title">
+              <ShoppingBasket size={15} class="sp-basket-ic" />
+              <span>Basket Order Execution</span>
+            </div>
+            <div class="sp-sub">BUY legs execute first for hedge margin benefit.</div>
+          </div>
+          <button type="button" class="ibtn sp-close" aria-label="Close" data-testid="basket-pop-close" onClick={() => setBasketOpen(false)}>
+            <X size={16} />
+          </button>
+        </div>
+
+        <div class="sp-controls">
+          <label class="sp-field">
+            <span>Product</span>
+            <select
+              class="select"
+              value={basketProduct}
+              data-testid="basket-product"
+              onChange={(e) => setBasketProduct((e.currentTarget as HTMLSelectElement).value as 'DELIVERY' | 'INTRADAY')}
+            >
+              <option value="DELIVERY">NRML</option>
+              <option value="INTRADAY">MIS</option>
+            </select>
+          </label>
+          <div class="sp-field">
+            <span>Order Type</span>
+            <div class="sp-type-seg" role="group" aria-label="Order Type">
+              <button
+                type="button"
+                class={basketType === 'MARKET' ? 'on' : ''}
+                aria-pressed={basketType === 'MARKET'}
+                data-testid="basket-type-mkt"
+                onClick={() => switchBasketType('MARKET')}
+              >
+                MKT
+              </button>
+              <button
+                type="button"
+                class={basketType === 'LIMIT' ? 'on' : ''}
+                aria-pressed={basketType === 'LIMIT'}
+                data-testid="basket-type-limit"
+                onClick={() => switchBasketType('LIMIT')}
+              >
+                L
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {tradeMode.value === 'live' && basketType === 'MARKET' ? (
+          <div class="sp-note">Live MKT sends marketable limit at LTP (broker API requires limit orders).</div>
+        ) : null}
+
+        <div class="sp-legs">
+          {basketOrdered.map((l) => {
+            const ltp = pxOf(l.id, l.strike, l.right)?.ltp;
+            const symTxt = legSymbol(l.id, chain.underlying, chain.expiry, l.strike, l.right);
+            return (
+              <div key={l.id} class="sp-leg" data-testid={`basket-leg-${l.id}`}>
+                <div class="sp-leg-main">
+                  <div class="sp-leg-info">
+                    <div class="sp-leg-top">
+                      <span class={`sp-side ${l.side === 'BUY' ? 'buy' : 'sell'}`}>{l.side}</span>
+                      <span class="sp-sym">{symTxt}</span>
+                    </div>
+                    <div class="sp-leg-sub num">
+                      LTP {ltp !== undefined ? `₹${formatPrice(ltp, 2)}` : '·'} · {l.lots} Lot{l.lots === 1 ? '' : 's'} ({l.lots * l.lot} qty)
+                    </div>
+                  </div>
+                  <div class="sp-leg-acts">
+                    <div class="sp-stepper">
+                      <button
+                        type="button"
+                        class="sp-step"
+                        aria-label={`Decrease lots for ${symTxt}`}
+                        disabled={l.lots <= 1 || executing}
+                        data-testid={`basket-dec-${l.id}`}
+                        onClick={() => setBasketLots(l.id, l.lots - 1)}
+                      >
+                        <Minus size={12} />
+                      </button>
+                      <input
+                        type="number"
+                        min={1}
+                        step={1}
+                        class="sp-lots-in num"
+                        value={String(l.lots)}
+                        aria-label={`Lots for ${symTxt}`}
+                        data-testid={`basket-qty-${l.id}`}
+                        disabled={executing}
+                        onInput={(e) => {
+                          const v = Math.floor(Number((e.currentTarget as HTMLInputElement).value));
+                          if (Number.isFinite(v) && v >= 1) setBasketLots(l.id, v);
+                        }}
+                      />
+                      <button
+                        type="button"
+                        class="sp-step"
+                        aria-label={`Increase lots for ${symTxt}`}
+                        disabled={executing}
+                        data-testid={`basket-inc-${l.id}`}
+                        onClick={() => setBasketLots(l.id, l.lots + 1)}
+                      >
+                        <Plus size={12} />
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      class="ibtn sp-rm"
+                      aria-label={`Remove ${symTxt}`}
+                      disabled={executing}
+                      data-testid={`basket-rm-${l.id}`}
+                      onClick={() => removeBasketLeg(l.id)}
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                </div>
+                {basketType === 'LIMIT' ? (
+                  <div class="sp-limit-row">
+                    <label for={`lim-${l.id}`}>Limit Price ₹</label>
+                    <input
+                      id={`lim-${l.id}`}
+                      type="number"
+                      step="0.05"
+                      min="0.05"
+                      class="input sp-limit-in num"
+                      value={limitValueOf(l)}
+                      data-testid={`basket-limit-${l.id}`}
+                      disabled={executing}
+                      onInput={(e) => setBasketLimits((prev) => ({ ...prev, [l.id]: (e.currentTarget as HTMLInputElement).value }))}
+                    />
+                    {ltp && ltp > 0 ? (
+                      <button
+                        type="button"
+                        class="btn sm sp-ltp-btn"
+                        onClick={() => setBasketLimits((prev) => ({ ...prev, [l.id]: roundTick(ltp).toFixed(2) }))}
+                      >
+                        LTP
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+
+        <div class="sp-foot">
+          <button type="button" class="btn sp-clear" disabled={executing} data-testid="basket-clear-all" onClick={resetBasket}>
+            Clear All
+          </button>
+          <button
+            type="button"
+            class="btn sp-place"
+            disabled={executing}
+            data-testid="basket-place-all"
+            onClick={() => void executeBasket()}
+          >
+            {executing
+              ? 'Placing Orders…'
+              : `Place All ${basketOrdered.length} ${tradeMode.value === 'live' ? 'Live' : 'Paper'} Order${basketOrdered.length === 1 ? '' : 's'}`}
+          </button>
+        </div>
+      </div>
+    ) : null;
+
+  return {
+    basketMode,
+    setBasketMode,
+    basket,
+    basketList,
+    toggleBasketLeg,
+    setBasketLots,
+    resetBasket,
+    renderBar,
+    renderPopup,
+  };
+}
 
 export function Cell({
   leg,
@@ -146,10 +548,6 @@ function Chain({ underlying, onBack, onOpenOrders, embedded = false }: { underly
   const [centre, setCentre] = useState(-1);
   const [limited, setLimited] = useState(false);
   const [, bump] = useState(0);
-  // basket mode
-  const [basketMode, setBasketMode] = useState(false);
-  const [basket, setBasket] = useState<Map<string, BasketLeg>>(() => new Map());
-  const [executing, setExecuting] = useState(false);
   // open interest
   const [view, setView] = useState<'chain' | 'oi'>('chain');
   const [sheet, setSheet] = useState<'BUY' | 'SELL' | null>(null); // the order sheet (Buy or Sell the picked contract)
@@ -173,12 +571,13 @@ function Chain({ underlying, onBack, onOpenOrders, embedded = false }: { underly
   rowsRef.current = chain?.rows ?? [];
   const centreId = chain ? (chain.spot ?? chain.fut?.id) : undefined; // the price that finds the money strike (a future's price is close enough for that)
 
+  const resetRef = useRef<() => void>(() => {});
   // ---- load the chain (again for another expiry)
   useEffect(() => {
     let live = true;
     setProblem(null);
     setChain(null);
-    setBasket(new Map());
+    resetRef.current();
     setPick(null);
     setSheet(null);
     scrolled.current = false;
@@ -347,96 +746,10 @@ function Chain({ underlying, onBack, onOpenOrders, embedded = false }: { underly
   const futPx = chain?.fut ? pxOf(chain.fut.id, undefined, 'FUT') : undefined;
   const label = (p: Pick): string => (chain ? `${chain.underlying} ${expiryShort(chain.expiry)} ${p.side === 'FUT' ? 'FUT' : `${strikeLabel(p.strike as number)} ${p.side}`}` : p.id);
 
-  const toggleBasketLeg = (leg: ChainLeg, right: 'CE' | 'PE', strike: number, orderSide: 'BUY' | 'SELL'): void => {
-    setBasket((prev) => {
-      const next = new Map(prev);
-      const cur = next.get(leg.id);
-      if (cur && cur.side === orderSide) next.delete(leg.id);
-      else next.set(leg.id, { id: leg.id, side: orderSide, right, strike, lot: leg.lot, lots: cur?.lots ?? 1 });
-      return next;
-    });
-  };
-  const setBasketLots = (id: string, lots: number): void => {
-    setBasket((prev) => {
-      const cur = prev.get(id);
-      if (!cur) return prev;
-      const next = new Map(prev);
-      next.set(id, { ...cur, lots: Math.max(1, Math.floor(lots)) });
-      return next;
-    });
-  };
-  const basketList = [...basket.values()];
-  const basketBuyCount = basketList.filter((l) => l.side === 'BUY').length;
-  const basketSellCount = basketList.filter((l) => l.side === 'SELL').length;
+  const { basketMode, setBasketMode, basket, basketList, toggleBasketLeg, setBasketLots, resetBasket, renderBar, renderPopup } = useBasket(chain, pxOf);
+  resetRef.current = resetBasket;
   const jumpAtm = (): void => {
     tableRef.current?.querySelector<HTMLElement>('[data-atm="1"]')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  };
-  const executeBasket = async (): Promise<void> => {
-    if (basketList.length === 0 || executing) return;
-    // Execute BUY legs FIRST for hedge margin, then SELL legs
-    const ordered = [...basketList].sort((a, b) => (a.side === b.side ? a.strike - b.strike : a.side === 'BUY' ? -1 : 1));
-    const activeMode = tradeMode.value;
-    if (activeMode === 'paper') {
-      const items = ordered.map((l) => {
-        const px = pxOf(l.id, l.strike, l.right)?.ltp;
-        return {
-          req: { sym: l.id, side: l.side, qty: l.lots * l.lot, price: 0, product: 'DELIVERY' as const, type: 'MARKET' as const, lot: l.lot, mpx: l.strike },
-          last: px,
-        };
-      });
-      const r = paperBook.placeMany(items);
-      if (r.ok) {
-        toast('Basket executed (Paper)', `${ordered.length} leg${ordered.length === 1 ? '' : 's'} filled (${basketBuyCount}B · ${basketSellCount}S)`, 'info', 6000);
-        setBasket(new Map());
-      } else {
-        toast('Basket refused (Paper)', r.message, 'warn', 8000);
-      }
-      return;
-    }
-    setExecuting(true);
-    try {
-      const st = await refreshTradeStatus();
-      if (!st?.enabled) {
-        toast('Live trading unavailable', 'Live orders are switched off on this server.', 'warn', 8000);
-        return;
-      }
-      if (!st.networkReady) {
-        toast('Static IP required', st.networkMessage ?? 'Configure your static IP in Connect.', 'warn', 8000);
-        return;
-      }
-      if (!st.armed) await tradeApi.arm(true, true);
-      const okIds: string[] = [];
-      const errors: string[] = [];
-      for (const l of ordered) {
-        const ltp = pxOf(l.id, l.strike, l.right)?.ltp;
-        if (!ltp || !(ltp > 0)) {
-          errors.push(`${strikeLabel(l.strike)} ${l.right}: no price`);
-          continue;
-        }
-        const limitPx = Math.round(ltp / 0.05) * 0.05;
-        try {
-          await tradeApi.place({ sym: l.id, side: l.side, qty: l.lots * l.lot, price: Number(limitPx.toFixed(2)), product: 'DELIVERY' });
-          okIds.push(l.id);
-        } catch (e) {
-          errors.push(`${strikeLabel(l.strike)} ${l.right}: ${errText(e)}`);
-        }
-      }
-      if (okIds.length > 0) {
-        setBasket((prev) => {
-          const next = new Map(prev);
-          for (const id of okIds) next.delete(id);
-          return next;
-        });
-        void refreshLiveLists();
-      }
-      if (errors.length === 0) toast('Basket executed (Live)', `${okIds.length} leg${okIds.length === 1 ? '' : 's'} sent to broker (BUY first)`, 'info', 8000);
-      else toast(`Basket: ${okIds.length} sent, ${errors.length} failed`, errors.join(' · '), 'warn', 10000);
-    } catch (e) {
-      toast('Basket failed', errText(e), 'error', 8000);
-    } finally {
-      setExecuting(false);
-      void refreshTradeStatus();
-    }
   };
 
   const openChart = (): void => {
@@ -644,29 +957,8 @@ function Chain({ underlying, onBack, onOpenOrders, embedded = false }: { underly
         ) : null}
       </div>
 
-      {/* Floating Basket execution bar (BUY legs execute first for hedge margin) */}
-      {view === 'chain' && basketList.length > 0 ? (
-        <div class="oc-basket-bar" data-testid="chain-basket-bar">
-          <div class="oc-bb-icon" aria-hidden="true">
-            <ShoppingBasket size={16} />
-          </div>
-          <div class="oc-bb-info">
-            <div class="t">
-              {basketList.length} Leg{basketList.length === 1 ? '' : 's'} Selected ({basketBuyCount}B · {basketSellCount}S)
-              <span class={`tm-pill sm ${tradeMode.value}`}>{tradeMode.value === 'live' ? 'LIVE' : 'PAPER'}</span>
-            </div>
-            <div class="d">BUY legs execute first for hedge margin</div>
-          </div>
-          <div class="oc-bb-acts">
-            <button type="button" class="btn sm" data-testid="chain-basket-clear" disabled={executing} onClick={() => setBasket(new Map())}>
-              Clear
-            </button>
-            <button type="button" class="btn oc-bb-exec" data-testid="chain-basket-exec" disabled={executing} onClick={() => void executeBasket()}>
-              {executing ? 'Executing…' : 'Execute Basket'}
-            </button>
-          </div>
-        </div>
-      ) : null}
+      {view === 'chain' ? renderBar() : null}
+      {renderPopup()}
 
       {/* Single-contract action bar (only shown when a contract is tapped outside Basket mode) */}
       {view === 'chain' && !basketMode && pick ? (

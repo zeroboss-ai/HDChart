@@ -68,8 +68,9 @@ export function MenuItem(props: { icon?: JSX.Element; on?: boolean; k?: string; 
   );
 }
 
-/** `full`: on a phone (or a landscape phone) the dialog fills the whole screen instead of floating as a small card — for screens that need the room, like the option chain */
-export function Dialog({ title, onClose, wide, full, children }: { title: string; onClose: () => void; wide?: boolean; full?: boolean; children: ComponentChildren }) {
+/** `full`: on a phone (or a landscape phone) the dialog fills the whole screen instead of floating as a small card — for screens that need the room, like the option chain.
+ *  `side`: compact non-blocking popup docked to one side (bottom-right on desktop, bottom sheet on mobile) with an × close button. */
+export function Dialog({ title, onClose, wide, full, side, children }: { title: string; onClose: () => void; wide?: boolean; full?: boolean; side?: boolean; children: ComponentChildren }) {
   // a layout effect, so Escape works from the first moment the dialog is on screen (a passive effect only runs after the next paint, and a key
   // pressed in between was lost and left the dialog open)
   useLayoutEffect(() => {
@@ -77,6 +78,19 @@ export function Dialog({ title, onClose, wide, full, children }: { title: string
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);
   }, [onClose]);
+  if (side) {
+    return (
+      <div class="dialog side" role="dialog" aria-label={title}>
+        <div class="dialog-head">
+          <h2>{title}</h2>
+          <button class="ibtn" aria-label="Close" onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+        {children}
+      </div>
+    );
+  }
   return (
     <div class={`scrim${full ? ' full' : ''}`} onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
       <div class={`dialog${wide ? ' wide' : ''}${full ? ' full' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
