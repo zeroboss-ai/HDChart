@@ -10,9 +10,9 @@ export const WIDGETS = ['chart', 'chain', 'positions', 'straddle', 'payoff', 'le
 export type WidgetId = (typeof WIDGETS)[number];
 
 export const WIDGET_INFO: Record<WidgetId, { title: string; short: string; blurb: string }> = {
-  chart: { title: 'Chart', short: 'Chart', blurb: 'The underlying’s price chart, with your breakevens and short strikes drawn on it' },
-  chain: { title: 'Option chain', short: 'Chain', blurb: 'Prices and open interest by strike; hover a row to buy or sell' },
-  positions: { title: 'Positions', short: 'Positions', blurb: 'Open positions, live profit and loss, one-click close' },
+  chart: { title: 'Chart', short: 'Chart', blurb: 'The underlying’s price chart, with your breakevens, sold strikes and hedges drawn on it' },
+  chain: { title: 'Option chain', short: 'Chain', blurb: 'Prices and open interest by strike, with a Sell / Buy ticket for one contract, a straddle or a strangle' },
+  positions: { title: 'Positions', short: 'Positions', blurb: 'Open legs with Exit ½, Exit, +1 lot and Roll; exit by group; profit, credit captured, margin; risk rules' },
   straddle: { title: 'Straddle price', short: 'Straddle', blurb: 'The at-the-money call + put price through the day' },
   payoff: { title: 'Payoff at expiry', short: 'Payoff', blurb: 'Profit and loss of your open option positions at expiry' },
   levels: { title: 'Key levels', short: 'Levels', blurb: 'Support, resistance, max pain and PCR from open interest' },
@@ -190,6 +190,12 @@ export interface Preset {
 
 export const PRESETS: Preset[] = [
   {
+    id: 'desk',
+    label: 'Trade desk',
+    blurb: 'Chart (with the straddle under it) and the option chain on top — pick a price, then Sell or Buy; payoff and your positions with Exit, +1 lot and Roll below',
+    build: () => split('col', 0.58, split('row', 0.5, split('col', 0.72, leaf('chart'), leaf('straddle')), leaf('chain')), split('row', 0.3, leaf('payoff'), leaf('positions'))),
+  },
+  {
     id: 'chart-first',
     label: 'Chart first',
     blurb: 'Big chart with the straddle under it; chain, quick trade and positions on the right',
@@ -221,7 +227,7 @@ export const PRESETS: Preset[] = [
   },
 ];
 
-export const DEFAULT_PRESET = 'chart-first';
+export const DEFAULT_PRESET = 'desk';
 export const defaultLayout = (): Node => (PRESETS.find((p) => p.id === DEFAULT_PRESET) ?? PRESETS[0]).build();
 
 // ------------------------------------------------------------------------------------------------ saved layout

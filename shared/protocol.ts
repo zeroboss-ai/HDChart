@@ -206,8 +206,12 @@ export interface FnoOi {
   rows: OiRow[];
   /** true when only the strikes nearest the money were asked for (the broker's request limits) */
   partial?: boolean;
-  /** at least one contract came with its previous-close OI, so "change in OI" can be shown */
+  /** at least one contract came with a baseline OI (broker's previous close or hub's session baseline), so "change in OI" can be shown */
   hasPrev: boolean;
+  /** where `prev` came from: the broker's previous close ('broker') or this hub's first snapshot today ('session') */
+  prevSource?: 'broker' | 'session';
+  /** UNIX ms when the hub captured the intraday baseline (present when prevSource === 'session') */
+  baselineAt?: number;
 }
 
 /** [t(sec), o, h, l, c, v] */
@@ -326,6 +330,15 @@ export interface EgressResult {
   /** the IP the internet sees through the proxy: register THIS one with the broker */
   viaProxy?: string;
   same: boolean;
+  message: string;
+}
+
+/** "Which IP would my orders leave from if I use no proxy?" — what the internet sees this hub as (the DEFAULT IP) */
+export interface DefaultIpInfo {
+  /** the hub's public IP as an IP-echo service sees it; missing when it could not be read just now */
+  ip?: string;
+  /** the server operator lets orders leave from this IP (TRADE_ALLOW_DIRECT=1). Without that, only a visitor's own static-IP proxy sends orders. */
+  allowed: boolean;
   message: string;
 }
 

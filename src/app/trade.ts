@@ -18,8 +18,49 @@ export const tradeApi = new TradeApi(data.india.client);
 export const proxyStore = new ProxyStore();
 
 export type TradeMode = 'paper' | 'live';
-/** always starts as paper: a visit never begins in live mode */
-export const tradeMode = signal<TradeMode>('paper');
+const TRADE_MODE_KEY = 'hdc.trade.mode.v1';
+
+/** today's IST calendar date as "YYYY-MM-DD" */
+export function istTodayKey(nowMs = Date.now()): string {
+  const d = new Date(nowMs + 5.5 * 3_600_000);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function loadDailyTradeMode(): { mode: TradeMode; day: string | null } {
+  const today = istTodayKey();
+  try {
+    const raw = localStorage.getItem(TRADE_MODE_KEY);
+    if (!raw) return { mode: 'paper', day: null };
+    const parsed = JSON.parse(raw) as { mode?: unknown; day?: unknown };
+    if (parsed.day === today && (parsed.mode === 'paper' || parsed.mode === 'live')) {
+      return { mode: parsed.mode, day: today };
+    }
+    // New trading day (or invalid entry): reset safely to Paper mode
+    return { mode: 'paper', day: null };
+  } catch {
+    return { mode: 'paper', day: null };
+  }
+}
+
+const initialMode = loadDailyTradeMode();
+/** trading mode selected once per IST day from Settings (resets to Paper automatically on a new day) */
+export const tradeMode = signal<TradeMode>(initialMode.mode);
+export const tradeModeDay = signal<string | null>(initialMode.day);
+
+/** choose Paper or Live mode for today's IST session from Settings */
+export function setDailyTradeMode(mode: TradeMode): void {
+  const today = istTodayKey();
+  tradeMode.value = mode;
+  tradeModeDay.value = today;
+  try {
+    localStorage.setItem(TRADE_MODE_KEY, JSON.stringify({ mode, day: today }));
+  } catch {
+    /* private window: choice lasts until tab closes */
+  }
+}
 
 export const tradeStatus = signal<TradeStatus | null>(null);
 /** why the status could not be read ("not connected" is a normal state, not an error) */
@@ -80,17 +121,26 @@ export const errText = (e: unknown): string => (e instanceof Error ? e.message :
 // ------------------------------------------------------------------------------------------------ live status
 
 let statusSeq = 0;
+let statusApplied = 0;
+/**
+ * Ask the server for the trading status. Answers are applied in the order the questions were asked, but a slower, older answer is never
+ * thrown away just because a newer question is already on its way — only an answer older than one already applied is dropped. (Two
+ * callers asking at once is normal: the sign-in finishing and the Connect screen opening. Dropping the first answer left
+ * restoreSavedProxy looking at an empty status, and the saved static IP was not put back.)
+ */
 export async function refreshTradeStatus(): Promise<TradeStatus | null> {
   const my = ++statusSeq;
   try {
     const s = await tradeApi.status();
-    if (my === statusSeq) {
+    if (my > statusApplied) {
+      statusApplied = my;
       tradeStatus.value = s;
       tradeStatusNote.value = 'none';
     }
     return s;
   } catch (e) {
-    if (my === statusSeq) {
+    if (my > statusApplied) {
+      statusApplied = my;
       tradeStatus.value = null;
       tradeStatusNote.value = e instanceof HubHttpError && e.status === 401 ? 'not_connected' : 'error';
     }

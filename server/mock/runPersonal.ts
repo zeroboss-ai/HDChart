@@ -24,6 +24,8 @@ const cfg = loadConfig(
     ...(process.env.DIST_DIR ? { DIST_DIR: process.env.DIST_DIR } : {}),
     // MOCK_TRADE=1: order placing is switched on, and the fake Groww's "orders" address is one only the fake static-IP proxy can reach
     ...(process.env.MOCK_TRADE ? { TRADING_ENABLED: '1', TRADE_ALLOW_PRIVATE_PROXY: '1', GROWW_API_BASE: 'http://broker.test', IP_ECHO_URL: 'http://broker.test/ip' } : {}),
+    // MOCK_ALLOW_DIRECT=1: the operator also lets orders leave from this server's own (default) IP
+    ...(process.env.MOCK_ALLOW_DIRECT ? { TRADE_ALLOW_DIRECT: '1' } : {}),
   } as NodeJS.ProcessEnv,
   {
     timing: { pollMs: Number(process.env.MOCK_POLL_MS ?? 400) } as never,

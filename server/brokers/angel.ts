@@ -9,7 +9,7 @@ import { AngelRest, type AngelTokens } from '../angel/rest';
 import { UpstreamWs } from '../angel/ws';
 import { TokenBucket } from '../util/bucket';
 import { registerSecret } from '../util/log';
-import { nextIst0030 } from '../util/time';
+import { istDay, nextIst0030 } from '../util/time';
 import { BrokerError } from './errors';
 import { angelTrade } from './angelTrade';
 import { chunk, firstNumber, legOf } from './oi';
@@ -20,16 +20,90 @@ const ANGEL_QUOTE_BATCH = 50;
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 /**
- * Open interest from Angel One's FULL market quote (`opnInterest`; the previous close's figure is not in that answer, so there is no "change in OI").
- * Used for a visitor's own login and for the owner / publisher login alike. UNVERIFIED against the live service.
+ * Open interest from Angel One's FULL market quote (`opnInterest`), enriched asynchronously with each contract's
+ * real previous-day closing OI from `getOIData` (`ONE_DAY`, cached once per IST day per contract in the background).
+ * Never blocks the initial OI chart paint.
  */
 export function angelOiSource(rest: AngelRest, src: TokenSource, gapMs = 1_100): OiSource {
+  let cacheDay = -1;
+  const prevCache = new Map<string, number | null>(); // key = exchange|token → prev close OI (or null if empty)
+  const queued = new Set<string>();
+  const queue: { exchange: string; token: string; key: string }[] = [];
+  let pumping = false;
+  let disabledUntil = 0;
+
+  const ensureDay = (nowMs: number): void => {
+    const d = istDay(Math.floor(nowMs / 1000));
+    if (d !== cacheDay) {
+      cacheDay = d;
+      prevCache.clear();
+      queued.clear();
+      queue.length = 0;
+      disabledUntil = 0;
+    }
+  };
+
+  const pump = async (): Promise<void> => {
+    if (pumping) return;
+    pumping = true;
+    try {
+      while (queue.length > 0 && Date.now() >= disabledUntil) {
+        const item = queue.shift()!;
+        queued.delete(item.key);
+        if (prevCache.has(item.key)) continue;
+        try {
+          const tok = await src.get();
+          const v = await rest.prevCloseOi(tok, item.exchange, item.token, Date.now());
+          prevCache.set(item.key, v ?? null);
+        } catch (e) {
+          if (e instanceof BrokerError && e.kind === 'auth') {
+            src.invalidate('prev OI auth failure');
+            disabledUntil = Date.now() + 60_000;
+            break;
+          }
+          if (e instanceof BrokerError && e.kind === 'rate') {
+            // Put back and pause briefly so normal chart/quote calls keep working smoothly
+            queue.unshift(item);
+            queued.add(item.key);
+            await sleep(2_500);
+            continue;
+          }
+          // Non-rate error on one contract: do not hammer the endpoint
+          prevCache.set(item.key, null);
+        }
+        if (queue.length > 0) await sleep(420);
+      }
+    } finally {
+      pumping = false;
+    }
+  };
+
+  const enqueue = (items: { exchange: string; token: string; key: string }[]): void => {
+    if (Date.now() < disabledUntil) return;
+    // Prioritize newest visible ATM-ordered contracts at the front of the queue
+    let added = false;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      if (prevCache.has(it.key) || queued.has(it.key)) continue;
+      queued.add(it.key);
+      queue.unshift(it);
+      added = true;
+    }
+    if (added) void pump();
+  };
+
   return {
     maxContracts: 150,
     async read(req) {
+      ensureDay(Date.now());
       const out = new Map<string, OiLeg>();
-      const byKey = new Map<string, { exchange: string; id: string }>();
-      for (const r of req.recs) byKey.set(`${r.exchange}|${r.token}`, { exchange: r.exchange, id: r.id });
+      const byKey = new Map<string, { exchange: string; token: string; id: string }>();
+      const needPrev: { exchange: string; token: string; key: string }[] = [];
+      for (const r of req.recs) {
+        const key = `${r.exchange}|${r.token}`;
+        byKey.set(key, { exchange: r.exchange, token: r.token, id: r.id });
+        if (!prevCache.has(key)) needPrev.push({ exchange: r.exchange, token: r.token, key });
+      }
       const byExchange = new Map<string, string[]>();
       for (const [k, v] of byKey) (byExchange.get(v.exchange) ?? byExchange.set(v.exchange, []).get(v.exchange)!).push(k.slice(v.exchange.length + 1));
       let first = true;
@@ -48,10 +122,13 @@ export function angelOiSource(rest: AngelRest, src: TokenSource, gapMs = 1_100):
           }
           for (const q of rows) {
             const token = String(q.symbolToken ?? '');
-            const hit = byKey.get(`${exchange}|${token}`);
+            const key = `${exchange}|${token}`;
+            const hit = byKey.get(key);
             if (!hit) continue;
+            const prev = prevCache.get(key);
             const leg = legOf({
               oi: firstNumber(q, ['opnInterest', 'openInterest', 'oi']),
+              prev: prev !== undefined && prev !== null ? prev : undefined,
               ltp: firstNumber(q, ['ltp']),
               pc: firstNumber(q, ['close']),
               vol: firstNumber(q, ['tradeVolume']),
@@ -60,6 +137,7 @@ export function angelOiSource(rest: AngelRest, src: TokenSource, gapMs = 1_100):
           }
         }
       }
+      if (needPrev.length > 0 && out.size > 0) enqueue(needPrev);
       return out;
     },
   };

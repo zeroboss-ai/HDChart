@@ -46,9 +46,12 @@ export function TopBar() {
         <button role="tab" aria-selected={page.value === 'trader'} class={page.value === 'trader' ? 'on' : ''} data-testid="page-trader" title="Trader Mode: chart, option chain, positions and straddle on one page" onClick={() => setPage('trader')}>
           Trader
         </button>
+        <button role="tab" aria-selected={page.value === 'oi'} class={page.value === 'oi' ? 'on' : ''} data-testid="page-oi" title="Full-screen Open Interest analysis" onClick={() => (setPage('oi'), (sideTab.value = null))}>
+          OI
+        </button>
       </div>
       <span class="spacer" />
-      <button class={`pill hide-sm${page.value === 'trader' ? ' dim' : ''}`} onClick={layoutMenu.toggle} title="Chart layout">
+      <button class={`pill hide-sm${page.value !== 'chart' ? ' dim' : ''}`} onClick={layoutMenu.toggle} title="Chart layout">
         <LayoutGrid size={16} />
         <span>{LAYOUTS[ws.layout].label}</span>
       </button>

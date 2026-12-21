@@ -362,6 +362,12 @@ export function ChartPanel({ panel, single, extraLines }: { panel: PanelState; s
         <div class="chart-host" ref={hostRef} />
         {ctrl ? <DrawingLayer ctrl={ctrl} panelId={panel.id} symbolId={panel.symbolId} /> : null}
 
+        {ctrl && !ctrl.autoScale.value ? (
+          <button class="auto-btn" data-testid="auto-scale" title="The price scale was moved by hand. Tap to fit the price scale to the bars again (a double tap on the price axis does the same)." aria-label="Fit the price scale to the bars again" onClick={() => ctrl.resetAutoScale()}>
+            Auto
+          </button>
+        ) : null}
+
         <div class="brand-corner" data-testid="brand-corner" aria-hidden="true">
           <Logo size={13} />
           <BrandName />

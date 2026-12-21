@@ -198,6 +198,7 @@ export class TradeNet {
   private proxy?: { info: ProxyInfo; agent: ProxyAgent; fetch: typeof fetch; dial: { scheme: 'http' | 'https'; address: string; port: number; servername?: string; auth?: string } };
   private verified?: { at: number; ip: string };
   private lastDirect?: string;
+  private directSeen?: { ip: string; at: number };
 
   constructor(
     private readonly direct: typeof fetch,
@@ -215,6 +216,27 @@ export class TradeNet {
 
   get checkedAt(): number | undefined {
     return this.verified?.at;
+  }
+
+  /**
+   * The DEFAULT IP: what the internet sees this server as when no proxy is used. Remembered for a minute so a screen that keeps asking
+   * cannot make this server hammer the IP-echo service; if the service does not answer, the last IP seen is returned (it may be stale).
+   */
+  async defaultIp(): Promise<string | undefined> {
+    const now = this.o.now();
+    if (this.directSeen && now - this.directSeen.at < 60_000) return this.directSeen.ip;
+    try {
+      const res = await this.direct(this.o.ipEchoUrl, { signal: AbortSignal.timeout(this.o.timeoutMs), headers: { Accept: 'application/json, text/plain' } });
+      const ip = res.ok ? parseEcho(await res.text()) : undefined;
+      if (ip) {
+        this.directSeen = { ip, at: now };
+        this.lastDirect = ip;
+        return ip;
+      }
+    } catch {
+      /* fall back to the last IP seen */
+    }
+    return this.lastDirect;
   }
 
   async setProxy(input: unknown): Promise<ProxyInfo> {

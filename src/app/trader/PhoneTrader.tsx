@@ -4,16 +4,15 @@
 import { useEffect, useState } from 'preact/hooks';
 import { MoreHorizontal } from 'lucide-preact';
 import { WIDGET_INFO, CHART_SIZES, PHONE_TAB_WIDGETS, type ChartSize, type WidgetId } from '../../trader/layout';
-import { closeRequest } from '../../trader/strategy';
+import { legsOf } from '../../trader/cockpit';
 import { MenuItem, Popover, usePopover } from '../ui';
-import { toast } from '../store';
-import { paperBook, tradeMode } from '../trade';
+import { paperBook, paperTick } from '../trade';
+import { ExitAllButton } from './Cockpit';
 import { signed, tone } from './fmt';
 import { ModeSeg } from './ModeSeg';
 import { useOpenPnl, useTrader } from './session';
 import { commitPhone, phoneLayout } from './state';
 import { WIDGET_VIEWS, ChartWidget } from './widgets';
-import { parseContractId } from '../../data/fno';
 
 const SIZE_LABEL: Record<ChartSize, string> = { small: 'Small', medium: 'Medium', large: 'Large' };
 
@@ -22,6 +21,7 @@ export function PhoneTrader() {
   const lay = phoneLayout.value;
   const menu = usePopover();
   const pnl = useOpenPnl();
+  void paperTick.value;
   const [tab, setTab] = useState<WidgetId | null>(lay.tabs[0] ?? null);
   useEffect(() => {
     if (!lay.tabs.includes(tab as WidgetId)) setTab(lay.tabs[0] ?? null);
@@ -31,18 +31,6 @@ export function PhoneTrader() {
     const has = lay.tabs.includes(w);
     commitPhone({ ...lay, tabs: has ? lay.tabs.filter((x) => x !== w) : [...lay.tabs, w] });
     if (!has) setTab(w);
-  };
-  const closeAll = (): void => {
-    const mine = paperBook.state.positions.filter((p) => parseContractId(p.sym)?.underlying === t.under);
-    const items = mine.map((p) => ({ req: closeRequest(p), last: t.ltp(p.sym) }));
-    if (items.length === 0) return;
-    if (items.some((i) => i.last === undefined)) {
-      toast('No price yet', 'One of the positions has no price yet.', 'warn');
-      return;
-    }
-    const r = paperBook.placeMany(items);
-    if (r.ok) toast('Closed', `${items.length} position${items.length === 1 ? '' : 's'} closed (paper)`);
-    else toast('Could not close all', r.message, 'warn');
   };
   const Body = tab ? WIDGET_VIEWS[tab].Body : null;
 
@@ -93,9 +81,7 @@ export function PhoneTrader() {
           </b>
         </span>
         <ModeSeg ids={{ paper: 'tm-pmode-paper', live: 'tm-pmode-live' }} />
-        <button class="btn" data-testid="tm-pbar-closeall" disabled={pnl.n === 0 || tradeMode.value !== 'paper'} onClick={closeAll}>
-          Close all
-        </button>
+        <ExitAllButton legs={legsOf(paperBook.state.positions, t.under, t.ltp)} testId="tm-pbar-closeall" plain />
       </div>
     </div>
   );

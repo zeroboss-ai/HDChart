@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { MemoryStorage } from '../ai/store';
 import {
   DEFAULT_PHONE_TABS,
+  DEFAULT_PRESET,
   LAYOUT_KEY,
   MAX_RATIO,
   MIN_RATIO,
@@ -43,8 +44,12 @@ describe('presets', () => {
     }
     expect(widgetsIn(defaultLayout())).toContain('chart');
   });
-  it('the default (chart first) has the chart, straddle, chain, quick trade and positions', () => {
-    expect(widgetsIn(defaultLayout()).sort()).toEqual(['chain', 'chart', 'positions', 'straddle', 'strategies']);
+  it('the default (Trade desk) has the chart, the straddle, the chain, the payoff and the positions', () => {
+    expect(DEFAULT_PRESET).toBe('desk');
+    expect(widgetsIn(defaultLayout()).sort()).toEqual(['chain', 'chart', 'payoff', 'positions', 'straddle']);
+  });
+  it('Chart first is still there for anyone who prefers it', () => {
+    expect(widgetsIn(PRESETS.find((p) => p.id === 'chart-first')!.build()).sort()).toEqual(['chain', 'chart', 'positions', 'straddle', 'strategies']);
   });
 });
 
@@ -138,7 +143,7 @@ describe('adding a widget', () => {
     expect(hiddenWidgets(cur)).toEqual([]);
   });
   it('lists the hidden widgets in catalogue order', () => {
-    expect(hiddenWidgets(defaultLayout())).toEqual(['payoff', 'levels', 'oichart']);
+    expect(hiddenWidgets(defaultLayout())).toEqual(['levels', 'oichart', 'strategies']);
     expect(hiddenWidgets(null)).toEqual([...WIDGETS]);
   });
 });

@@ -4,7 +4,7 @@
 import type { CandleRow } from '../../shared/protocol';
 import type { HubConfig } from '../config';
 import { registerSecret, safeText } from '../util/log';
-import { formatIstMinute } from '../util/time';
+import { formatIstMinute, istDay, istMidnight } from '../util/time';
 import { convertAngelRows } from './aggregate';
 import type { InstrumentRecord } from './instruments';
 import { NATIVE } from './limits';
@@ -129,6 +129,37 @@ export class AngelRest {
     const env = await this.call('/rest/secure/angelbroking/market/v1/quote/', 'POST', t.apiKey, t.jwt, { mode: 'FULL', exchangeTokens: { [exchange]: tokens } });
     const d = (env.data ?? {}) as { fetched?: unknown };
     return Array.isArray(d.fetched) ? d.fetched.filter((x): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x)) : [];
+  }
+
+  /**
+   * Previous trading day's closing open interest via Angel One's historical OI endpoint (`getOIData`, `ONE_DAY`).
+   * Looks back 10 calendar days ending strictly before today's IST midnight so weekends/holidays return the last session's close.
+   */
+  async prevCloseOi(t: AngelTokens, exchange: string, token: string, nowMs = Date.now()): Promise<number | undefined> {
+    const nowSec = Math.floor(nowMs / 1000);
+    const todayDay = istDay(nowSec);
+    const todayMid = istMidnight(nowSec);
+    const env = await this.call('/rest/secure/angelbroking/historical/v1/getOIData', 'POST', t.apiKey, t.jwt, {
+      exchange,
+      symboltoken: token,
+      interval: 'ONE_DAY',
+      fromdate: formatIstMinute(todayMid - 10 * 86_400),
+      todate: formatIstMinute(todayMid - 60),
+    });
+    const list = Array.isArray(env.data) ? env.data : [];
+    let last: number | undefined;
+    for (const row of list) {
+      if (!row || typeof row !== 'object') continue;
+      const r = row as { time?: unknown; oi?: unknown };
+      const oi = Number(r.oi);
+      if (!Number.isFinite(oi) || oi < 0) continue;
+      if (typeof r.time === 'string') {
+        const ms = Date.parse(r.time);
+        if (Number.isFinite(ms) && istDay(Math.floor(ms / 1000)) >= todayDay) continue;
+      }
+      last = Math.round(oi);
+    }
+    return last;
   }
 
   async ltp(t: AngelTokens, rec: InstrumentRecord): Promise<number> {

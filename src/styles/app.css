@@ -115,7 +115,7 @@ button { cursor: pointer; background: none; border: 0; padding: 0; }
 .menu-title { padding: 6px 10px 4px; font-size: calc(12px * var(--ts, 1)); font-weight: 650; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.06em; }
 .scrim { position: fixed; inset: 0; z-index: 60; background: rgba(4, 7, 12, 0.55); backdrop-filter: blur(2px); display: grid; place-items: start center; padding-top: 12vh; animation: fade 0.12s ease; }
 @keyframes fade { from { opacity: 0; } }
-.dialog { width: min(calc(640px + (var(--ts, 1) - 1) * 360px), 94vw); max-height: 76vh; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--border-strong); border-radius: 14px; box-shadow: var(--shadow); overflow: hidden; animation: pop 0.16s var(--ease); }
+.dialog { width: min(calc(640px + (var(--ts, 1) - 1) * 360px), 94vw); max-height: 90vh; max-height: 90dvh; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--border-strong); border-radius: 14px; box-shadow: var(--shadow); overflow: hidden; animation: pop 0.16s var(--ease); }
 .dialog.wide { width: min(calc(980px + (var(--ts, 1) - 1) * 360px), 96vw); }
 /* bigger text needs more room: the dialogs use more of the window height */
 :root[data-ts='large'] .dialog { max-height: 88vh; }
@@ -163,6 +163,8 @@ button { cursor: pointer; background: none; border: 0; padding: 0; }
 .toast { pointer-events: auto; min-width: 240px; max-width: 360px; background: var(--panel); border: 1px solid var(--border-strong); border-left: 3px solid var(--accent); border-radius: 10px; padding: 10px 12px; box-shadow: var(--shadow); animation: pop 0.18s var(--ease); }
 .toast.warn { border-left-color: var(--warn); } .toast.error { border-left-color: var(--down); }
 .toast b { display: block; margin-bottom: 2px; }
+.toast .toast-act { margin-top: 6px; height: 26px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--panel-2); color: var(--text); font-weight: 650; }
+.toast .toast-act:hover { background: var(--hover); }
 
 /* ---------- drawing toolbar ---------- */
 .toolbar .ibtn { width: 38px; height: 36px; }

@@ -12,6 +12,8 @@ import { ConnectError, FormError, validateForm, type FormProblem } from '../data
 import { isTotpCode, isTotpSecret, secondsLeft, totpCode } from '../data/totp';
 import type { PersonalState } from '../data/personal';
 import { data, dialog, toast, useProviderStatus } from './store';
+import { StaticIpCard } from './StaticIp';
+import { refreshTradeStatus, tradeStatus, tradeStatusNote } from './trade';
 import { Dialog, FeedBadge } from './ui';
 
 /** re-render whenever any of these sources change */
@@ -138,6 +140,13 @@ export function ConnectDialog() {
 
   const live = client.session ?? session;
   const connected = live?.connected;
+  // the Static IP card: open once a broker is connected (that is when the default IP can be shown), and read what the server allows
+  const [sipOpen, setSipOpen] = useState(false);
+  useEffect(() => {
+    if (!connected) return;
+    setSipOpen(true);
+    void refreshTradeStatus();
+  }, [connected?.broker]);
   const info = useMemo(() => catalog?.find((b) => b.id === sel), [catalog, sel]);
 
   // first selection: the broker used last, else the connected one, else the first on offer
@@ -255,6 +264,14 @@ export function ConnectDialog() {
   };
 
   const personalOn = !!live?.personalLogin;
+  const sip = personalOn ? (
+    <details class="sip-fold" open={sipOpen} onToggle={(e) => setSipOpen((e.currentTarget as HTMLDetailsElement).open)} data-testid="connect-static-ip">
+      <summary>
+        <ShieldCheck size={14} /> <b>Static IP for placing orders</b> <span class="muted">— optional</span>
+      </summary>
+      <StaticIpCard st={tradeStatus.value} signedIn={!!connected && tradeStatusNote.value !== 'not_connected'} />
+    </details>
+  ) : null;
 
   return (
     <Dialog title="Indian market feed" onClose={close}>
@@ -329,6 +346,7 @@ export function ConnectDialog() {
                 {connected.expiresAt ? <span class="muted" style="font-size:calc(13px * var(--ts, 1))">This login ends around {istTime(connected.expiresAt)}. {vault.has(connected.broker) ? 'Your saved details sign in again by themselves when it does.' : ''}</span> : null}
               </div>
             ) : null}
+            {connected ? sip : null}
 
             {personalOn ? (
               !catalog && !catalogErr ? (
@@ -481,6 +499,7 @@ export function ConnectDialog() {
                   <p class="muted" style="margin:0;font-size:calc(13px * var(--ts, 1))">
                     <b>Who sees what:</b> when you press Connect, the values marked “sent to the server” travel over HTTPS to this HD Chart server, which uses them to sign in to your broker and keeps them in its memory only while you're connected — never on disk, never in logs. Only connect through a server you run yourself or fully trust. Authenticator secrets are turned into a 6-digit code here in your browser; the secret itself is never sent.
                   </p>
+                  {!connected ? sip : null}
                 </>
               )
             ) : !live.needsCode && !live.loginUrl ? (

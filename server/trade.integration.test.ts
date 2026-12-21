@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { BrokerOrder, EgressResult, TradeCheckResult, TradePlaced, TradeStatus } from '../shared/protocol';
+import type { BrokerOrder, DefaultIpInfo, EgressResult, TradeCheckResult, TradePlaced, TradeStatus } from '../shared/protocol';
 import { loadConfig } from './config';
 import { createHub, type RunningHub } from './index';
 import { GROWW_MOCK, fakeGroww, growwOrderServer } from './mock/growwMock';
@@ -101,6 +101,31 @@ async function signIn(rig: Rig): Promise<{ get: (u: string) => Promise<Res>; pos
 }
 
 const order = { sym: 'NSE:RELIANCE', side: 'BUY', qty: 2, price: 2900, product: 'DELIVERY' };
+
+describe('the default IP', () => {
+  it('needs a broker login, shows the IP the internet sees, and says whether this server may send orders from it', async () => {
+    const rig = await setup();
+    expect((await req(rig.port, 'GET', '/api/in/trade/default-ip')).status).toBe(401);
+    const c = await signIn(rig);
+    const off = (await c.get('/api/in/trade/default-ip')).json<DefaultIpInfo>();
+    expect(off).toMatchObject({ ip: '198.51.100.7', allowed: false });
+    expect(off.message).toMatch(/not set up to send orders from its own IP/);
+
+    const rig2 = await setup({ TRADE_ALLOW_DIRECT: '1' });
+    const c2 = await signIn(rig2);
+    const on = (await c2.get('/api/in/trade/default-ip')).json<DefaultIpInfo>();
+    expect(on).toMatchObject({ ip: '198.51.100.7', allowed: true });
+    expect(on.message).toMatch(/Register exactly this IP/);
+  });
+
+  it('works while real orders are switched off, because it only shows an address', async () => {
+    const rig = await setup({ TRADING_ENABLED: '0' });
+    const c = await signIn(rig);
+    const r = await c.get('/api/in/trade/default-ip');
+    expect(r.status).toBe(200);
+    expect(r.json<DefaultIpInfo>().ip).toBe('198.51.100.7');
+  });
+});
 
 describe('the whole chain', () => {
   it('connect → proxy → check IP → arm → check order → place → list → cancel, all through the proxy', async () => {

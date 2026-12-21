@@ -6,7 +6,7 @@ import { SHORT_MARGIN_PCT, type PaperRequest } from '../data/paper';
 import { expiryShort, strikeLabel } from '../data/fno';
 import type { PayoffLeg } from './payoff';
 
-export type StrategyKind = 'straddle' | 'strangle' | 'ironfly';
+export type StrategyKind = 'single' | 'straddle' | 'strangle' | 'ironfly';
 export type TradeSide = 'BUY' | 'SELL';
 
 export interface PlannedLeg {
@@ -39,7 +39,7 @@ export const WING_MIN_STEPS = 2;
 export const WING_DEFAULT_STEPS = 4;
 export const MAX_LOTS = 100;
 
-export const KIND_NAME: Record<StrategyKind, string> = { straddle: 'straddle', strangle: 'strangle', ironfly: 'iron fly' };
+export const KIND_NAME: Record<StrategyKind, string> = { single: 'option', straddle: 'straddle', strangle: 'strangle', ironfly: 'iron fly' };
 
 /** the row for the protective strike: the one nearest `atm ± width`, but at least WING_MIN_STEPS strikes out; -1 when the chain is too short */
 function wingRow(rows: readonly ChainRow[], atm: number, dir: 1 | -1, width: number, right: 'CE' | 'PE'): number {

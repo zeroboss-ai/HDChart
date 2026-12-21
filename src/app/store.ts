@@ -18,12 +18,13 @@ export type SideTab = 'watch' | 'oi' | 'alerts' | 'trade' | 'settings';
 // The one exception: a phone page that was reloaded while the chart was open comes back to the chart (see smartBack.ts).
 export const sideTab = signal<SideTab | null>(isPhone() && restoredDepth() >= 1 ? null : 'watch');
 
-/** which page the main area shows: the chart grid, or Trader Mode (chart + option chain + positions + straddle on one page) */
-export type Page = 'chart' | 'trader';
+/** which page the main area shows: the chart grid, Trader Mode, or the full-screen Open Interest workspace */
+export type Page = 'chart' | 'trader' | 'oi';
 const PAGE_KEY = 'hdc.page';
 function loadPage(): Page {
   try {
-    return localStorage.getItem(PAGE_KEY) === 'trader' ? 'trader' : 'chart';
+    const v = localStorage.getItem(PAGE_KEY);
+    return v === 'trader' || v === 'oi' ? v : 'chart';
   } catch {
     return 'chart';
   }
@@ -78,12 +79,15 @@ export interface Toast {
   title: string;
   body?: string;
   kind: 'info' | 'warn' | 'error';
+  /** a button on the toast (the Trader page's "Undo") */
+  action?: { label: string; run: () => void };
 }
 export const toasts = signal<Toast[]>([]);
 let toastSeq = 1;
-export function toast(title: string, body?: string, kind: Toast['kind'] = 'info', ms = 6000): void {
-  const t: Toast = { id: toastSeq++, title, body, kind };
-  toasts.value = [...toasts.value.slice(-3), t];
+export function toast(title: string, body?: string, kind: Toast['kind'] = 'info', ms = 6000, action?: Toast['action']): void {
+  const t: Toast = { id: toastSeq++, title, body, kind, ...(action ? { action } : {}) };
+  // only the newest toast with an Undo button keeps it: an older Undo would no longer match the paper book
+  toasts.value = [...(action ? toasts.value.filter((x) => !x.action) : toasts.value).slice(-3), t];
   setTimeout(() => dismissToast(t.id), ms);
 }
 export function dismissToast(id: number): void {

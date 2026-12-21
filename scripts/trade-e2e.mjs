@@ -167,6 +167,8 @@ try {
   await check('the server also refuses to arm without a checked proxy', early.status === 412 && early.body?.error === 'no_proxy', JSON.stringify(early.body));
 
   // ---- 4. the static-IP proxy
+  await click('sip-choice-own'); // the Static IP card opens on the default IP; this part of the test drives the paste-the-address path (the boxes are covered by static-ip-e2e)
+  await click('sip-paste-toggle');
   await check('the proxy field hides what is typed (password style)', (await page.$eval(tid('trade-proxy-input'), (e) => e.type)) === 'password');
   await setInput('trade-proxy-input', `http://student42:WRONGPASS@127.0.0.1:${PROXY_PORT}`);
   await click('trade-proxy-save');

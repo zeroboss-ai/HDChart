@@ -10,7 +10,7 @@ import { expiryShort, underlyingOf } from '../data/fno';
 import { maxPain as maxPainOf } from '../data/oi';
 import { workspace } from '../state/workspace';
 import { Trouble, Underlyings, problemOf, useOiFeed, useOiUnit, type Problem } from './fnoShared';
-import { OiChart, OiChartControls, OiSummary, clockLabel, type OiMode } from './OiPanels';
+import { OiChart, OiChartControls, OiSummary, clockLabel, oiBaselineNote, type OiMode } from './OiPanels';
 import { brokerEpoch, data, openChain, useSymbol } from './store';
 
 const KEY = 'hdc.oi.under';
@@ -52,7 +52,7 @@ export function OiTab() {
   const [spot, setSpot] = useState<Px | undefined>(undefined);
   const [fut, setFut] = useState<Px | undefined>(undefined);
   const [unit, setUnit] = useOiUnit();
-  const [mode, setMode] = useState<OiMode>('oi');
+  const [mode, setMode] = useState<OiMode>('change');
   const [drawn, setDrawn] = useState(20);
   const epoch = brokerEpoch.value; // a broker signing in or out: look again (this tab stays open, unlike the option chain dialog)
 
@@ -207,10 +207,10 @@ export function OiTab() {
             <>
               <OiSummary oi={oi} unit={unit} lot={lot} futLtp={fut?.ltp} futPc={fut?.pc} />
               <OiChartControls mode={mode} setMode={setMode} hasPrev={oi.hasPrev} strikes={drawn} setStrikes={setDrawn} available={oi.rows.length} />
-              <OiChart compact oi={oi} rows={oi.rows} mode={oi.hasPrev ? mode : 'oi'} unit={unit} lot={lot} spot={price} pain={maxPainOf(oi.rows)} maxStrikes={drawn} />
+              <OiChart compact oi={oi} rows={oi.rows} mode={mode} unit={unit} lot={lot} spot={price} pain={maxPainOf(oi.rows)} maxStrikes={drawn} />
               <div class="oc-oi-note">
-                Red = calls, green = puts. {oi.hasPrev ? '' : 'No change view: your broker does not send the previous close’s OI. '}
-                PCR, max pain and totals use the {oi.rows.length} strikes the broker answered for{oi.partial ? ' (nearest the money — its request limits)' : ''}. A snapshot from your broker, not a stream.
+                Green = puts (left), red = calls (right). {oiBaselineNote(oi)}{' '}
+                PCR, max pain and totals use the {oi.rows.length} strikes the broker answered for{oi.partial ? ' (nearest the money — its request limits)' : ''}.
               </div>
             </>
           ) : oiProblem ? (

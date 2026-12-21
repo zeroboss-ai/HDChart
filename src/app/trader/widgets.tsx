@@ -5,22 +5,24 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Crosshair, Minus, Plus } from 'lucide-preact';
 import type { PriceLineSpec } from '../../chart/controller';
 import { formatPrice } from '../../chart/format';
-import { expiryShort, parseContractId, perLot, strikeLabel } from '../../data/fno';
+import { expiryShort, strikeLabel } from '../../data/fno';
 import { barMax, byStrike, clockLabel, fmtOi, inUnit, maxPain as maxPainOf, pcr, peakStrike, totals } from '../../data/oi';
 import type { WidgetId } from '../../trader/layout';
 import { legsFromPositions, summarise } from '../../trader/payoff';
-import { planCost, planStrategy, closeRequest, KIND_NAME, MAX_LOTS, type StrategyKind, type TradeSide } from '../../trader/strategy';
+import { planCost, planStrategy, KIND_NAME, MAX_LOTS, type StrategyKind, type TradeSide } from '../../trader/strategy';
 import { lastSession, seriesStats, straddleSeries, withLive, type SeriesPoint } from '../../trader/straddle';
+import { missingPick, planTicket, TICKET_MODES, WING_ROWS, wingsAllowed, type TicketMode, type TicketPicks } from '../../trader/ticket';
 import { ChartPanel } from '../ChartPanel';
 import { Trouble, useOiUnit } from '../fnoShared';
 import { OiCell, OiChart, OiChartControls, type OiMode } from '../OiPanels';
 import { Cell, type Pick } from '../OptionChain';
 import { data, ensureSymbol, setPanelSymbol, toast, useSymbol } from '../store';
-import { livePositions, paperBook, paperTick, tradeMode } from '../trade';
+import { paperBook, paperTick, tradeMode } from '../trade';
 import { PayoffChart, StraddleLine, useSize } from './charts';
 import { inr, inr2, lotsOf, signed, signedPct, tone } from './fmt';
+import { PositionsWidget } from './Cockpit';
 import { useTrader } from './session';
-import { chartShow, openOrder, openReview, setChartShow } from './state';
+import { chartShow, openOrder, openReview, setChartShow, setTicket, ticketMode, ticketWings, tradeLots } from './state';
 
 // ------------------------------------------------------------------------------------------------ shared bits
 
@@ -60,8 +62,9 @@ export function ChartWidget() {
     const out: PriceLineSpec[] = [];
     if (show.breakevens) summarise(legs).breakevens.forEach((b, i) => out.push({ id: `tm-be-${i}`, price: b, color: '#f5b942', title: 'BE', dashed: true }));
     if (show.strikes) for (const k of new Set(legs.filter((l) => l.qty < 0).map((l) => l.strike))) out.push({ id: `tm-ss-${k}`, price: k, color: '#4f8cff', title: `Short ${k}`, dashed: true });
+    if (show.hedges) for (const k of new Set(legs.filter((l) => l.qty > 0).map((l) => l.strike))) out.push({ id: `tm-hs-${k}`, price: k, color: '#8a96ad', title: `Hedge ${k}`, dashed: true });
     return out;
-  }, [chain?.underlying, chain?.expiry, onUnder, rev, show.breakevens, show.strikes]);
+  }, [chain?.underlying, chain?.expiry, onUnder, rev, show.breakevens, show.strikes, show.hedges]);
   return <ChartPanel panel={t.panel} single extraLines={lines} />;
 }
 
@@ -73,7 +76,10 @@ export function ChartExtra() {
         Breakevens
       </button>
       <button class={`tw-chip${show.strikes ? ' on' : ''}`} aria-pressed={show.strikes} data-testid="show-ss" title="Strikes you have sold, as dashed lines on the chart" onClick={() => setChartShow({ ...show, strikes: !show.strikes })}>
-        Short strikes
+        Sold strikes
+      </button>
+      <button class={`tw-chip${show.hedges ? ' on' : ''}`} aria-pressed={show.hedges} data-testid="show-hs" title="Strikes you have bought (your hedges), as dashed grey lines on the chart" onClick={() => setChartShow({ ...show, hedges: !show.hedges })}>
+        Hedges
       </button>
     </span>
   );
@@ -89,11 +95,36 @@ export function ChainWidget() {
   );
 }
 
+/** the lots stepper every ticket and Quick trade button shares: one number, set once */
+export function LotsStepper({ testId, lot }: { testId: string; lot: number | undefined }) {
+  const lots = tradeLots.value;
+  const set = (n: number): void => {
+    tradeLots.value = Math.max(1, Math.min(MAX_LOTS, Math.round(n) || 1));
+  };
+  return (
+    <div class="tw-lots">
+      <span>Lots</span>
+      <button class="tw-step" aria-label="One lot less" onClick={() => set(lots - 1)} disabled={lots <= 1}>
+        <Minus size={14} />
+      </button>
+      <input class="tw-lotsin" type="number" min={1} max={MAX_LOTS} value={lots} aria-label="Number of lots" data-testid={testId} onInput={(e) => set(Number((e.currentTarget as HTMLInputElement).value))} />
+      <button class="tw-step" aria-label="One lot more" onClick={() => set(lots + 1)} disabled={lots >= MAX_LOTS}>
+        <Plus size={14} />
+      </button>
+      <span class="muted num">{lot ? `= ${lots * lot} units` : ''}</span>
+    </div>
+  );
+}
+
 function ChainBody() {
   const t = useTrader();
   const chain = t.chain!;
   const rev = paperTick.value;
-  const [pick, setPick] = useState<Pick | null>(null);
+  const mode = ticketMode.value;
+  const wings = ticketWings.value;
+  const lots = tradeLots.value;
+  const live = tradeMode.value === 'live';
+  const [picks, setPicks] = useState<TicketPicks>({});
   const [unit] = useOiUnit();
   const boxRef = useRef<HTMLDivElement>(null);
   const centred = useRef('');
@@ -122,18 +153,63 @@ function ChainBody() {
     centred.current = key;
     centre();
   }, [t.atm, chain]);
-  useEffect(() => setPick(null), [chain.underlying, chain.expiry]);
+  useEffect(() => setPicks({}), [chain.underlying, chain.expiry]);
 
   const label = (strike: number, side: 'CE' | 'PE'): string => `${chain.underlying} ${expiryShort(chain.expiry)} ${strikeLabel(strike)} ${side}`;
-  const trade = (r: { strike: number }, side: 'CE' | 'PE', how: TradeSide): void => {
-    const row = rows.find((x) => x.strike === r.strike);
-    const leg = side === 'CE' ? row?.ce : row?.pe;
-    if (leg) openOrder({ id: leg.id, side: how, label: label(r.strike, side), lot: leg.lot });
-  };
   const spotLtp = t.spot?.ltp;
   const money = (side: 'CE' | 'PE', strike: number): boolean => (spotLtp === undefined ? false : side === 'CE' ? strike < spotLtp : strike > spotLtp);
-  const pickPx = pick ? t.px(pick.id) : undefined;
 
+  // tapping a price: Single picks that contract, Straddle picks the strike, Strangle sets the call or the put side
+  const onPick = (p: Pick): void => {
+    if (p.strike === undefined || p.side === 'FUT') return;
+    const strike = p.strike;
+    const right = p.side;
+    setPicks((cur) => (mode === 'single' ? { single: { strike, right } } : mode === 'straddle' ? { strike } : right === 'CE' ? { ...cur, call: strike } : { ...cur, put: strike }));
+  };
+  const switchMode = (m: TicketMode): void => {
+    if (m === mode) return;
+    setTicket(m, wings);
+    setPicks((cur) => (m === 'straddle' && cur.single ? { strike: cur.single.strike } : m === 'strangle' && cur.single ? (cur.single.right === 'CE' ? { call: cur.single.strike } : { put: cur.single.strike }) : {}));
+  };
+  const isPicked = (strike: number, right: 'CE' | 'PE'): boolean =>
+    mode === 'single' ? picks.single?.strike === strike && picks.single.right === right : mode === 'straddle' ? picks.strike === strike : right === 'CE' ? picks.call === strike : picks.put === strike;
+
+  const need = missingPick(mode, picks);
+  const planFor = (side: TradeSide) => planTicket({ mode, side, lots, rows, picks, wings, expiry: chain.expiry });
+  const sellPlan = planFor('SELL');
+  const buyPlan = planFor('BUY');
+  const net = (r: typeof sellPlan): number | undefined => (r.ok ? planCost(r.plan, t.ltp).net : undefined);
+  const sellNet = net(sellPlan);
+  const buyNet = net(buyPlan);
+  const sel = mode === 'single' ? (picks.single ? [{ strike: picks.single.strike, right: picks.single.right }] : []) : mode === 'straddle' ? (picks.strike !== undefined ? [{ strike: picks.strike, right: 'CE' as const }, { strike: picks.strike, right: 'PE' as const }] : []) : [...(picks.put !== undefined ? [{ strike: picks.put, right: 'PE' as const }] : []), ...(picks.call !== undefined ? [{ strike: picks.call, right: 'CE' as const }] : [])];
+  const idOf = (strike: number, right: 'CE' | 'PE'): string | undefined => rows.find((r) => r.strike === strike)?.[right === 'CE' ? 'ce' : 'pe']?.id;
+  const prices = sel.map((s) => ({ ...s, id: idOf(s.strike, s.right), px: idOf(s.strike, s.right) ? t.ltp(idOf(s.strike, s.right) as string) : undefined }));
+  const combined = prices.length > 0 && prices.every((p) => p.px !== undefined) ? prices.reduce((a, p) => a + (p.px as number), 0) : undefined;
+  const units = t.lot ? lots * t.lot : undefined;
+  const pickName = mode === 'straddle' && picks.strike !== undefined ? `${strikeLabel(picks.strike)} straddle` : mode === 'strangle' && picks.put !== undefined && picks.call !== undefined ? `${strikeLabel(picks.put)}/${strikeLabel(picks.call)} strangle` : '';
+
+  const go = (side: TradeSide): void => {
+    const r = planFor(side);
+    if (!r.ok) {
+      toast('Cannot plan this', r.message, 'warn', 8000);
+      return;
+    }
+    if (live && mode === 'single' && picks.single) {
+      // a real order: the order sheet (its own quantity, price and product), never placed straight from here
+      const leg = r.plan.legs[0];
+      openOrder({ id: leg.sym, side, label: label(leg.strike, leg.right), lot: leg.lot });
+      return;
+    }
+    openReview(r.plan);
+  };
+  const sheet = (side: TradeSide): void => {
+    const s = picks.single;
+    const id = s ? idOf(s.strike, s.right) : undefined;
+    const leg = s ? rows.find((r) => r.strike === s.strike)?.[s.right === 'CE' ? 'ce' : 'pe'] : undefined;
+    if (s && id && leg) openOrder({ id, side, label: label(s.strike, s.right), lot: leg.lot });
+  };
+
+  const cashText = (v: number | undefined): string => (v === undefined ? '' : v >= 0 ? ` · collect ₹${inr(v)}` : ` · pay ₹${inr(-v)}`);
   return (
     <div class="tw-chain">
       <div class="oc-exp" role="tablist" aria-label="Expiry">
@@ -161,7 +237,7 @@ function ChainBody() {
           return (
             <div key={r.strike} class={`oc-row${withOi ? ' with-oi' : ''}${i === t.atm ? ' atm' : ''}${i >= t.win.from && i <= t.win.to ? ' live' : ''}`} data-atm={i === t.atm ? '1' : undefined} data-strike={r.strike}>
               {withOi ? <OiCell leg={oiRows.get(r.strike)?.ce} side="ce" max={oiMax} unit={unit} lot={t.lot} strike={r.strike} tag={r.strike === peakCe ? 'R' : undefined} /> : null}
-              <Cell leg={r.ce} side="CE" strike={r.strike} px={r.ce ? t.px(r.ce.id) : undefined} itm={money('CE', r.strike)} picked={pick?.id === r.ce?.id} onPick={setPick} />
+              <Cell leg={r.ce} side="CE" strike={r.strike} px={r.ce ? t.px(r.ce.id) : undefined} itm={money('CE', r.strike)} picked={isPicked(r.strike, 'CE')} onPick={onPick} />
               <div class="oc-strike">
                 {hc ? (
                   <i class={`pos ce ${hc > 0 ? 'long' : 'short'}`} title={`${hc > 0 ? 'Long' : 'Short'} ${Math.abs(hc)} in this call`}>
@@ -175,199 +251,78 @@ function ChainBody() {
                   </i>
                 ) : null}
               </div>
-              <Cell leg={r.pe} side="PE" strike={r.strike} px={r.pe ? t.px(r.pe.id) : undefined} itm={money('PE', r.strike)} picked={pick?.id === r.pe?.id} onPick={setPick} />
+              <Cell leg={r.pe} side="PE" strike={r.strike} px={r.pe ? t.px(r.pe.id) : undefined} itm={money('PE', r.strike)} picked={isPicked(r.strike, 'PE')} onPick={onPick} />
               {withOi ? <OiCell leg={oiRows.get(r.strike)?.pe} side="pe" max={oiMax} unit={unit} lot={t.lot} strike={r.strike} tag={r.strike === peakPe ? 'S' : undefined} /> : null}
-              {r.ce ? (
-                <span class="oc-q ce">
-                  <button class="b" aria-label={`Buy ${label(r.strike, 'CE')}`} data-testid={`q-buy-${r.ce.id}`} onClick={() => trade(r, 'CE', 'BUY')}>
-                    B
-                  </button>
-                  <button class="s" aria-label={`Sell ${label(r.strike, 'CE')}`} data-testid={`q-sell-${r.ce.id}`} onClick={() => trade(r, 'CE', 'SELL')}>
-                    S
-                  </button>
-                </span>
-              ) : null}
-              {r.pe ? (
-                <span class="oc-q pe">
-                  <button class="b" aria-label={`Buy ${label(r.strike, 'PE')}`} data-testid={`q-buy-${r.pe.id}`} onClick={() => trade(r, 'PE', 'BUY')}>
-                    B
-                  </button>
-                  <button class="s" aria-label={`Sell ${label(r.strike, 'PE')}`} data-testid={`q-sell-${r.pe.id}`} onClick={() => trade(r, 'PE', 'SELL')}>
-                    S
-                  </button>
-                </span>
-              ) : null}
             </div>
           );
         })}
       </div>
-      <div class={`oc-sel${pick ? ' has' : ''}`} data-testid="tm-chain-sel">
-        {pick && pick.strike !== undefined && pick.side !== 'FUT' ? (
-          <>
-            <div style="min-width:0;flex:1">
-              <div class="t">{label(pick.strike, pick.side)}</div>
-              <div class="d num">
-                lot {pick.lot}
-                {pickPx ? ` · ${formatPrice(pickPx.ltp, 2)}` : ''}
-                {perLot(pickPx?.ltp, pick.lot) !== undefined ? ` · ₹${inr2(perLot(pickPx?.ltp, pick.lot))} per lot` : ''}
-              </div>
-            </div>
-            <div class="oc-btns">
-              <button class="btn oc-buy" data-testid="tm-buy" onClick={() => trade({ strike: pick.strike as number }, pick.side as 'CE' | 'PE', 'BUY')}>
-                Buy
+      <div class="tk" data-testid="tm-chain-sel">
+        <div class="tk-top">
+          <div class="tm-seg" role="group" aria-label="What to trade">
+            {TICKET_MODES.map((m) => (
+              <button key={m.id} class={mode === m.id ? 'on' : ''} aria-pressed={mode === m.id} data-testid={`tk-mode-${m.id}`} onClick={() => switchMode(m.id)}>
+                {m.label}
               </button>
-              <button class="btn oc-sell" data-testid="tm-sell" onClick={() => trade({ strike: pick.strike as number }, pick.side as 'CE' | 'PE', 'SELL')}>
-                Sell
-              </button>
-              <button class="btn" data-testid="tm-open-chart" title="Show this contract on the chart" onClick={() => setPanelSymbol(t.panel.id, pick.id)}>
-                Chart
-              </button>
-            </div>
-          </>
-        ) : (
-          <div class="d" style="flex:1">
-            Tap a price to pick a contract, or hover a row for B / S.
+            ))}
           </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-// ------------------------------------------------------------------------------------------------ positions
-
-export function PositionsWidget() {
-  const t = useTrader();
-  const mode = tradeMode.value;
-  const rev = paperTick.value;
-  void rev;
-  const live = livePositions.value;
-  const under = t.under;
-
-  if (mode === 'live') {
-    const mine = (live ?? []).filter((p) => p.ticker.toUpperCase().startsWith(under));
-    return (
-      <div class="tw-pos">
-        <div class="tw-note">
-          Live mode · positions at your broker (read only here). Close them from the Trade tab.
+          <LotsStepper testId="tk-lots" lot={t.lot} />
         </div>
-        {live === null ? <div class="tw-empty">Open the Trade tab once to load your broker positions.</div> : null}
-        {live && mine.length === 0 ? <div class="tw-empty">No open {under} positions at your broker.</div> : null}
-        {mine.length > 0 ? (
-          <table class="tw-table" data-testid="tm-live-positions">
-            <thead>
-              <tr>
-                <th>Contract</th>
-                <th>Qty</th>
-                <th>Avg</th>
-                <th>LTP</th>
-                <th>P&amp;L</th>
-              </tr>
-            </thead>
-            <tbody>
-              {mine.map((p) => (
-                <tr key={p.ticker}>
-                  <td>{p.ticker}</td>
-                  <td class="num">{p.qty}</td>
-                  <td class="num">{inr2(p.avgPrice)}</td>
-                  <td class="num">{p.ltp !== undefined ? inr2(p.ltp) : '–'}</td>
-                  <td class={`num ${tone(p.pnl)}`}>{signed(p.pnl)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div class="tk-info num" data-testid="tk-info">
+          {need ? (
+            <span class="muted">{need}</span>
+          ) : mode === 'single' && picks.single ? (
+            <>
+              <b>{label(picks.single.strike, picks.single.right)}</b>
+              <span class="muted">
+                {' '}
+                · lot {t.lot ?? '?'}
+                {prices[0]?.px !== undefined ? ` · ${formatPrice(prices[0].px, 2)}` : ''}
+                {prices[0]?.px !== undefined && units ? ` · ₹${inr(prices[0].px * units)} for ${lots} lot${lots === 1 ? '' : 's'}` : ''}
+              </span>
+            </>
+          ) : (
+            <>
+              <b>{pickName}</b>
+              <span class="muted">
+                {' '}
+                · {prices.map((p) => `${p.right} ${p.px !== undefined ? formatPrice(p.px, 2) : '·'}`).join(' + ')}
+                {combined !== undefined ? ` = ${formatPrice(combined, 2)}` : ''}
+                {combined !== undefined && units ? ` · ₹${inr(combined * units)} for ${lots} lot${lots === 1 ? '' : 's'}` : ''}
+              </span>
+            </>
+          )}
+        </div>
+        {!need && !sellPlan.ok && !buyPlan.ok ? (
+          <div class="cp-warn" role="alert" data-testid="tk-problem">
+            {sellPlan.message}
+          </div>
         ) : null}
-      </div>
-    );
-  }
-
-  const mine = paperBook.state.positions.filter((p) => parseContractId(p.sym)?.underlying === under);
-  const pnl = (p: { sym: string; qty: number; avg: number }): number | undefined => {
-    const l = t.ltp(p.sym);
-    return l === undefined ? undefined : (l - p.avg) * p.qty;
-  };
-  const total = mine.reduce((s, p) => s + (pnl(p) ?? 0), 0);
-  const unknown = mine.some((p) => pnl(p) === undefined);
-
-  const closeOne = (p: (typeof mine)[number]): void => {
-    const last = t.ltp(p.sym);
-    if (last === undefined) {
-      toast('No price yet', 'Wait for this contract’s price, then close it.', 'warn');
-      return;
-    }
-    const r = paperBook.place(closeRequest(p), last);
-    if (!r.ok) toast('Could not close', r.message, 'warn');
-  };
-  const closeAll = (): void => {
-    const items = mine.map((p) => ({ req: closeRequest(p), last: t.ltp(p.sym) }));
-    if (items.some((i) => i.last === undefined)) {
-      toast('No price yet', 'One of the positions has no price yet.', 'warn');
-      return;
-    }
-    const r = paperBook.placeMany(items);
-    if (r.ok) toast('Closed', `${items.length} position${items.length === 1 ? '' : 's'} closed (paper)`);
-    else toast('Could not close all', r.message, 'warn');
-  };
-
-  return (
-    <div class="tw-pos">
-      {mine.length === 0 ? (
-        <div class="tw-empty" data-testid="tm-no-positions">
-          No open {under} option positions (paper). Buy or sell from the chain, or use Quick trade.
-        </div>
-      ) : (
-        <>
-          <div class="tw-scroll">
-            <table class="tw-table" data-testid="tm-positions">
-              <thead>
-                <tr>
-                  <th>Contract</th>
-                  <th title="Lots (+ long, − short)">Lots</th>
-                  <th>Avg</th>
-                  <th>LTP</th>
-                  <th>P&amp;L</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {mine.map((p) => {
-                  const c = parseContractId(p.sym);
-                  const v = pnl(p);
-                  return (
-                    <tr key={p.sym} data-testid={`tm-pos-${p.sym}`}>
-                      <td>
-                        <b>{c ? `${strikeLabel(c.strike)} ${c.right}` : p.sym}</b>
-                        <span class="muted"> {c ? expiryShort(c.expiry) : ''}</span>
-                      </td>
-                      <td class={`num ${p.qty > 0 ? 'up' : 'down'}`}>{lotsOf(p.qty, p.lot)}</td>
-                      <td class="num">{inr2(p.avg)}</td>
-                      <td class="num">{t.ltp(p.sym) !== undefined ? inr2(t.ltp(p.sym)) : '·'}</td>
-                      <td class={`num ${tone(v)}`}>{signed(v)}</td>
-                      <td>
-                        <button class="tw-close" data-testid={`tm-close-${p.sym}`} onClick={() => closeOne(p)} title="Close this position at the market price (paper)">
-                          Close
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-          <div class="tw-foot">
-            <span>
-              Open P&amp;L{' '}
-              <b class={`num ${tone(total)}`} data-testid="tm-pnl">
-                {signed(total)}
-              </b>
-              {unknown ? <span class="muted"> · some prices missing</span> : null}
-            </span>
-            <button class="btn" data-testid="tm-close-all" onClick={closeAll}>
-              Close all
+        <div class="tk-btns">
+          {wingsAllowed(mode, 'SELL') ? (
+            <label class="tk-wings" title={`When selling, also buy a call ${WING_ROWS} strikes above the sold call and a put ${WING_ROWS} strikes below the sold put, so the loss has a limit. You see the exact strikes before anything is placed.`}>
+              <input type="checkbox" data-testid="tk-wings" checked={wings} onChange={(e) => setTicket(mode, (e.currentTarget as HTMLInputElement).checked)} /> Hedge wings
+            </label>
+          ) : null}
+          <span class="spacer" />
+          {mode === 'single' && picks.single ? (
+            <button class="btn" data-testid="tm-open-chart" title="Show this contract on the chart" onClick={() => idOf(picks.single!.strike, picks.single!.right) && setPanelSymbol(t.panel.id, idOf(picks.single!.strike, picks.single!.right) as string)}>
+              Chart
             </button>
-          </div>
-        </>
-      )}
+          ) : null}
+          {mode === 'single' && picks.single ? (
+            <button class="btn" data-testid="tm-order-sheet" title="Limit, stop-loss and other order types" onClick={() => sheet('BUY')}>
+              Limit / SL…
+            </button>
+          ) : null}
+          <button class="btn oc-sell" data-testid="tm-sell" disabled={!sellPlan.ok} onClick={() => go('SELL')} title={sellPlan.ok ? 'Review, then sell' : sellPlan.message}>
+            Sell{cashText(sellNet)}
+          </button>
+          <button class="btn oc-buy" data-testid="tm-buy" disabled={!buyPlan.ok} onClick={() => go('BUY')} title={buyPlan.ok ? 'Review, then buy' : buyPlan.message}>
+            Buy{cashText(buyNet)}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -558,7 +513,7 @@ export function OiChartWidget() {
 
 function OiChartBody() {
   const t = useTrader();
-  const [mode, setMode] = useState<OiMode>('oi');
+  const [mode, setMode] = useState<OiMode>('change');
   const [drawn, setDrawn] = useState(16);
   const [unit] = useOiUnit();
   const [ref, { w }] = useSize<HTMLDivElement>();
@@ -568,7 +523,7 @@ function OiChartBody() {
       {oi ? (
         <>
           <OiChartControls mode={mode} setMode={setMode} hasPrev={oi.hasPrev} strikes={drawn} setStrikes={setDrawn} available={oi.rows.length} />
-          <OiChart oi={oi} rows={oi.rows} mode={oi.hasPrev ? mode : 'oi'} unit={unit} lot={t.lot} spot={t.spot?.ltp ?? t.fut?.ltp} pain={maxPainOf(oi.rows)} maxStrikes={drawn} compact={w < 460} />
+          <OiChart oi={oi} rows={oi.rows} mode={mode} unit={unit} lot={t.lot} spot={t.spot?.ltp ?? t.fut?.ltp} pain={maxPainOf(oi.rows)} maxStrikes={drawn} compact={w < 460} />
         </>
       ) : t.oiProblem ? (
         <div class="tw-empty" data-testid="tm-oi-problem">
@@ -604,23 +559,12 @@ export function StrategiesWidget() {
 function StrategiesBody() {
   const t = useTrader();
   const chain = t.chain!;
-  const [lots, setLots] = useState(1);
+  const lots = tradeLots.value;
   const mode = tradeMode.value;
   const ready = t.atm >= 0;
-  const set = (n: number): void => setLots(Math.max(1, Math.min(MAX_LOTS, Math.round(n) || 1)));
   return (
     <div class="tw-strat" data-testid="tm-strategies" title={`Opens a ${KIND_NAME.straddle}, strangle or iron fly in Paper at the prices shown. You review every leg first.`}>
-      <div class="tw-lots">
-        <span>Lots</span>
-        <button class="tw-step" aria-label="One lot less" onClick={() => set(lots - 1)} disabled={lots <= 1}>
-          <Minus size={14} />
-        </button>
-        <input class="tw-lotsin" type="number" min={1} max={MAX_LOTS} value={lots} aria-label="Number of lots" data-testid="tm-lots" onInput={(e) => set(Number((e.currentTarget as HTMLInputElement).value))} />
-        <button class="tw-step" aria-label="One lot more" onClick={() => set(lots + 1)} disabled={lots >= MAX_LOTS}>
-          <Plus size={14} />
-        </button>
-        <span class="muted num">{t.lot ? `= ${lots * t.lot} units` : ''}</span>
-      </div>
+      <LotsStepper testId="tm-lots" lot={t.lot} />
       <div class="tw-sbtns">
         {BUTTONS.map((b) => {
           const r = planStrategy(b.kind, b.side, t.rows, t.atm, lots, { straddlePrice: t.straddle, expiry: chain.expiry });

@@ -11,7 +11,7 @@ import { brokerEpoch, data, dialog } from './store';
 export type Problem = { code: string; message: string };
 
 /** open interest changes slowly and every broker rations its calls: look again this often (the hub keeps an answer for ~15 s anyway) */
-export const OI_REFRESH_MS = 45_000;
+export const OI_REFRESH_MS = 20_000;
 export const OI_STRIKES = 40;
 
 export const loadUnit = (): Unit => {
@@ -130,10 +130,11 @@ export function useOiUnit(): [Unit, (u: Unit) => void] {
  * Open interest for a loaded chain: asked once the underlying's price is known (or a moment has passed), then every ~45 s while the page is
  * visible. `spot` reads the latest price of the underlying when each request goes out; `spotKnown` flips true when the first price arrives.
  */
-export function useOiFeed(chain: FnoChain | null, spot: () => number | undefined, spotKnown: boolean): { oi: FnoOi | null; problem: Problem | null; retry: () => void } {
+export function useOiFeed(chain: FnoChain | null, spot: () => number | undefined, spotKnown: boolean): { oi: FnoOi | null; problem: Problem | null; refreshing: boolean; retry: () => void } {
   const client = data.india.client;
   const [oi, setOi] = useState<FnoOi | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [go, setGo] = useState(false);
   const [again, setAgain] = useState(0);
   const spotRef = useRef(spot);
@@ -142,9 +143,10 @@ export function useOiFeed(chain: FnoChain | null, spot: () => number | undefined
   useEffect(() => {
     setOi(null);
     setProblem(null);
+    setRefreshing(false);
     setGo(false);
     if (!chain) return;
-    const t = setTimeout(() => setGo(true), 1500);
+    const t = setTimeout(() => setGo(true), 400);
     return () => clearTimeout(t);
   }, [chain]);
   useEffect(() => {
@@ -159,17 +161,20 @@ export function useOiFeed(chain: FnoChain | null, spot: () => number | undefined
         timer = setTimeout(load, OI_REFRESH_MS);
         return;
       }
+      setRefreshing(true);
       client.fnoOi(chain.underlying, chain.expiry, spotRef.current(), OI_STRIKES).then(
         (r) => {
           if (!live) return;
           setOi(r);
           setProblem(null);
+          setRefreshing(false);
           timer = setTimeout(load, OI_REFRESH_MS);
         },
         (e) => {
           if (!live) return;
           const p = problemOf(e);
           setProblem(p);
+          setRefreshing(false);
           if (p.code === 'oi_unavailable' || p.code === 'fno_unavailable' || p.code === 'login_required') return; // asking again will not change that
           timer = setTimeout(load, OI_REFRESH_MS);
         },
@@ -181,5 +186,5 @@ export function useOiFeed(chain: FnoChain | null, spot: () => number | undefined
       if (timer) clearTimeout(timer);
     };
   }, [chain, go, again]);
-  return { oi, problem, retry: () => setAgain((n) => n + 1) };
+  return { oi, problem, refreshing, retry: () => setAgain((n) => n + 1) };
 }

@@ -15,9 +15,10 @@ import { PHONE_QUERY } from '../phone';
 import { Underlyings } from '../fnoShared';
 import { dialog, sideTab, toast, useSymbol } from '../store';
 import { OrderSheet } from '../Trade.tsx';
-import { paperBook, paperTick, tradeMode } from '../trade';
+import { paperBook, tradeMode } from '../trade';
 import { Dialog } from '../ui';
 import { PayoffChart } from './charts';
+import { RulesRunner } from './Cockpit';
 import { Dock } from './Dock';
 import { inr, inr2, signed, signedPct, tone } from './fmt';
 import { PhoneTrader } from './PhoneTrader';
@@ -262,6 +263,7 @@ export function TraderPage() {
       <div class={`trader${phone ? ' phone' : ''}`} data-testid="trader-page">
         <Strip />
         {phone ? <PhoneTrader /> : <Dock />}
+        <RulesRunner />
         <TraderDialogs />
       </div>
     </TraderSession>

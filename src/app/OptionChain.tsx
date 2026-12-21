@@ -9,13 +9,14 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { ChevronLeft, Info, Star } from 'lucide-preact';
 import type { ChainLeg, ChainRow, FnoChain } from '../../shared/protocol';
 import { formatPct, formatPrice } from '../chart/format';
-import { expiryShort, liveIds, liveWindow, nearestStrike, nextCentre, perLot, strikeLabel } from '../data/fno';
+import { expiryShort, liveIds, liveWindow, nearestStrike, nextCentre, perLot, strikeLabel, underlyingOf } from '../data/fno';
 import { barMax, byStrike, clockLabel, maxPain as maxPainOf, peakStrike } from '../data/oi';
 import { isWatched, toggleWatch, workspace } from '../state/workspace';
 import { chainTarget, data, dialog, panelById, pickSymbol, sideTab, toast, useSymbol } from './store';
-import { OrderSheet } from './Trade.tsx';
+import { OrderSheet, TradePanel } from './Trade.tsx';
+import { tradeMode } from './trade';
 import { Trouble, Underlyings, problemOf, useOiFeed, useOiUnit, type Problem } from './fnoShared';
-import { OiCell, OiChart, OiChartControls, OiSummary, type OiMode } from './OiPanels';
+import { OiCell, OiChart, OiChartControls, OiSummary, oiBaselineNote, type OiMode } from './OiPanels';
 import { Dialog } from './ui';
 
 export type Side = 'CE' | 'PE' | 'FUT';
@@ -49,7 +50,7 @@ export function Cell({ leg, side, strike, px, itm, picked, onPick }: { leg: Chai
   );
 }
 
-function Chain({ underlying, onBack }: { underlying: string; onBack: () => void }) {
+function Chain({ underlying, onBack, onOpenOrders, embedded = false }: { underlying: string; onBack: () => void; onOpenOrders?: () => void; embedded?: boolean }) {
   const client = data.india.client;
   const [expiry, setExpiry] = useState<string | undefined>(undefined);
   const [chain, setChain] = useState<FnoChain | null>(null);
@@ -65,7 +66,7 @@ function Chain({ underlying, onBack }: { underlying: string; onBack: () => void 
   const [sheet, setSheet] = useState<'BUY' | 'SELL' | null>(null); // the order sheet (Buy or Sell the picked contract)
   const [noteOpen, setNoteOpen] = useState(false); // phone only: the long notes live behind the (i) button so the table gets the screen
   const [unit, setUnit] = useOiUnit();
-  const [mode, setMode] = useState<OiMode>('oi');
+  const [mode, setMode] = useState<OiMode>('change');
   const [drawn, setDrawn] = useState(20);
 
   const prices = useRef(new Map<string, Px>());
@@ -282,6 +283,22 @@ function Chain({ underlying, onBack }: { underlying: string; onBack: () => void 
           </span>
         ) : null}
         <span style="flex:1" />
+        {embedded ? (
+          <button
+            type="button"
+            class={`tm-pill ${tradeMode.value}`}
+            data-testid="chain-mode-pill"
+            title="Change Paper / Live mode in Settings (selected once a day)"
+            onClick={() => (sideTab.value = 'settings')}
+          >
+            {tradeMode.value === 'live' ? 'LIVE' : 'PAPER'}
+          </button>
+        ) : null}
+        {embedded && onOpenOrders ? (
+          <button type="button" class="btn oc-ord-btn" data-testid="chain-orders-btn" onClick={onOpenOrders}>
+            Orders
+          </button>
+        ) : null}
         {chain?.fut ? (
           <button
             class={`oc-fut${pick?.id === chain.fut.id ? ' on' : ''}`}
@@ -366,9 +383,9 @@ function Chain({ underlying, onBack }: { underlying: string; onBack: () => void 
               oi ? (
                 <>
                   <OiChartControls mode={mode} setMode={setMode} hasPrev={oi.hasPrev} strikes={drawn} setStrikes={setDrawn} available={oi.rows.length} />
-                  <OiChart oi={oi} rows={oi.rows} mode={oi.hasPrev ? mode : 'oi'} unit={unit} lot={lot} spot={spotPx?.ltp ?? centrePx} pain={maxPainOf(oi.rows)} maxStrikes={drawn} />
+                  <OiChart oi={oi} rows={oi.rows} mode={mode} unit={unit} lot={lot} spot={spotPx?.ltp ?? centrePx} pain={maxPainOf(oi.rows)} maxStrikes={drawn} />
                   <div class="oc-oi-note">
-                    Red = calls, green = puts. {oi.hasPrev ? '' : 'No change view: your broker does not send the previous close’s OI. '}
+                    Green = puts (left), red = calls (right). {oiBaselineNote(oi)}{' '}
                     PCR, max pain and totals use the {oi.rows.length} strikes the broker answered for{oi.partial ? ' (nearest the money — its request limits)' : ''}.
                   </div>
                 </>
@@ -464,7 +481,7 @@ function Chain({ underlying, onBack }: { underlying: string; onBack: () => void 
               </div>
             </div>
           </div>
-          <OrderSheet sym={pickSym} side={sheet} onOpenTrade={openTradeTab} />
+          <OrderSheet sym={pickSym} side={sheet} onOpenTrade={() => (onOpenOrders ? (setSheet(null), onOpenOrders()) : openTradeTab())} />
         </div>
       ) : null}
 
@@ -507,5 +524,50 @@ export function OptionChain() {
         {under ? <Chain key={under} underlying={under} onBack={() => setUnder(null)} /> : <Underlyings onPick={setUnder} />}
       </div>
     </Dialog>
+  );
+}
+
+/** Embedded live Option Chain inside the side panel / mobile bottom-nav Chain tab for direct trading. */
+export function OptionChainTab() {
+  const ws = workspace.value;
+  const active = ws.panels.find((p) => p.id === ws.active) ?? ws.panels[0];
+  const sym = useSymbol(active?.symbolId);
+  const fromChart = underlyingOf(sym);
+  const [under, setUnder] = useState<string | null>(() => fromChart ?? 'NIFTY');
+  const [showOrders, setShowOrders] = useState(false);
+
+  if (showOrders) {
+    return (
+      <div class="oc oc-embedded" data-testid="chain-orders-view">
+        <div class="oc-head">
+          <button class="ibtn" aria-label="Back to Option Chain" onClick={() => setShowOrders(false)}>
+            <ChevronLeft size={18} />
+          </button>
+          <span class="nm">Orders &amp; positions</span>
+          <span style="flex:1" />
+          <button
+            type="button"
+            class={`tm-pill ${tradeMode.value}`}
+            title="Change Paper / Live mode in Settings"
+            onClick={() => (sideTab.value = 'settings')}
+          >
+            {tradeMode.value === 'live' ? 'LIVE' : 'PAPER'}
+          </button>
+        </div>
+        <div style="flex:1;min-height:0;overflow:auto">
+          <TradePanel />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div class="oc oc-embedded" data-testid="chain-tab">
+      {under ? (
+        <Chain key={under} underlying={under} embedded onBack={() => setUnder(null)} onOpenOrders={() => setShowOrders(true)} />
+      ) : (
+        <Underlyings onPick={(u) => setUnder(u)} />
+      )}
+    </div>
   );
 }

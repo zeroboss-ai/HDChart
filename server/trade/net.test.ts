@@ -171,3 +171,50 @@ describe('TradeNet through a real (fake) proxy', () => {
     expect(line).not.toContain('Zx9-very-secret');
   });
 });
+
+
+describe('TradeNet.defaultIp (the IP the internet sees without a proxy)', () => {
+  const make = (answer: () => Response | Promise<Response>) => {
+    let t = 1_000;
+    const calls = { n: 0 };
+    const direct = (async () => {
+      calls.n++;
+      return answer();
+    }) as unknown as typeof fetch;
+    const net = new TradeNet(direct, { allowPrivate: true, allowDirect: false, ipEchoUrl: 'http://echo.test/ip', timeoutMs: 1000, now: () => t });
+    return { net, calls, advance: (ms: number) => (t += ms) };
+  };
+
+  it('reads the IP the echo service sees and remembers it for a minute', async () => {
+    const { net, calls, advance } = make(() => new Response(JSON.stringify({ ip: '198.51.100.7' }), { status: 200 }));
+    expect(await net.defaultIp()).toBe('198.51.100.7');
+    expect(await net.defaultIp()).toBe('198.51.100.7');
+    expect(calls.n).toBe(1); // the second look came from memory
+    advance(61_000);
+    expect(await net.defaultIp()).toBe('198.51.100.7');
+    expect(calls.n).toBe(2); // asked again after a minute
+  });
+
+  it('does not change anything about whether orders may be sent (a proxy is still needed when direct is not allowed)', async () => {
+    const { net } = make(() => new Response(JSON.stringify({ ip: '198.51.100.7' }), { status: 200 }));
+    await net.defaultIp();
+    expect(net.notReady()).toMatchObject({ code: 'no_proxy' });
+    expect(net.publicIp).toBeUndefined();
+  });
+
+  it('answers undefined when the service never answers, and the last known IP when it stops answering', async () => {
+    let up = false;
+    const { net, advance } = make(() => (up ? new Response('198.51.100.8', { status: 200 }) : Promise.reject(new Error('offline'))));
+    expect(await net.defaultIp()).toBeUndefined();
+    up = true;
+    expect(await net.defaultIp()).toBe('198.51.100.8');
+    up = false;
+    advance(120_000);
+    expect(await net.defaultIp()).toBe('198.51.100.8'); // stale but better than nothing
+  });
+
+  it('ignores an answer that is not an IP address', async () => {
+    const { net } = make(() => new Response('<html>blocked</html>', { status: 200 }));
+    expect(await net.defaultIp()).toBeUndefined();
+  });
+});

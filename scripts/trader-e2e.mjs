@@ -1,9 +1,10 @@
 // Browser end-to-end test of TRADER MODE: the real UI in headless Chrome <-> the real hub <-> a FAKE Yahoo and a FAKE Groww (login, a synthetic
 // NIFTY / RELIANCE contract list with synthetic open interest). Nothing real is contacted and no real order exists anywhere in this test.
 // Covers (computer): opening the page from the top bar; the strip (underlying, price, expiry, straddle, PCR, open P&L, Paper / Live); the five
-// panels of the default layout; making panels bigger / smaller by keyboard, by dragging and by double click; remembering the layout; taking a
+// panels of the default Trade desk layout; making panels bigger / smaller by keyboard, by dragging and by double click; remembering the layout; taking a
 // panel off the screen and putting another one in its place (⋯ menu and "Add panel"); Undo; maximize and Esc; ready-made layouts and Reset;
-// buying / selling a contract from the chain; Quick trade (review -> place -> positions, open P&L, payoff, Close all); Paper / Live; choosing
+// the chain's Sell / Buy ticket (single, straddle, strangle, hedge wings); the position cockpit (Exit half / Exit / +1 lot / Roll per leg,
+// the Exit menu by group with its warnings, two-tap Exit all, Undo, risk rules); Quick trade (review -> place -> positions, open P&L, payoff, Close all); Paper / Live; choosing
 // another underlying; coming back to the chart page.
 // Covers (phone): the bottom bar (Watch, Chart, Trader, OI, Trade, More), the page, chart size, hiding the chart, choosing tabs, the pen button
 // that replaced Draw, the open-P&L bar, no sideways scrolling, Back.
@@ -65,6 +66,8 @@ try {
   }, workspace, OFFSET, SIZE);
 
   const tid = (id) => `[data-testid="${id}"]`;
+  // "Exit all" is a two-tap button: the first tap arms it, the second does it
+  const exitAll = async (h) => { await h.click('tm-close-all'); await h.waitFor(() => /again/i.test(document.querySelector('[data-testid="tm-close-all"]')?.innerText ?? ''), 3000); await h.click('tm-close-all'); };
   const mk = (pg) => ({
     has: async (id) => !!(await pg.$(tid(id))),
     text: (id) => pg.$eval(tid(id), (e) => e.innerText).catch(() => ''),
@@ -116,18 +119,17 @@ try {
   await check('desktop: open P&L is a dash while nothing is open', (await d.text('tm-open-pnl')).trim() === '–', await d.text('tm-open-pnl'));
   await check('desktop: Paper is selected', await page.$eval(tid('tm-mode-paper'), (e) => e.getAttribute('aria-pressed') === 'true'));
 
-  // ---- the default layout (mockup B: chart first)
+  // ---- the default layout (the Trade desk: chart + straddle, chain, payoff, positions)
   const widgets = () => page.$$eval('[data-widget]', (n) => n.map((x) => x.getAttribute('data-widget')).sort());
-  await check('desktop: the default layout has chart, straddle, chain, quick trade and positions', (await widgets()).join(',') === 'chain,chart,positions,straddle,strategies', (await widgets()).join(','));
+  await check('desktop: the default layout (Trade desk) has chart, straddle, chain, payoff and positions', (await widgets()).join(',') === 'chain,chart,payoff,positions,straddle', (await widgets()).join(','));
   await d.waitFor(() => !!document.querySelector('[data-widget="chart"] canvas'), 15000);
   const rects = {};
-  for (const w of ['chart', 'straddle', 'chain', 'strategies', 'positions']) rects[w] = await d.rect(`[data-widget="${w}"]`);
+  for (const w of ['chart', 'straddle', 'chain', 'payoff', 'positions']) rects[w] = await d.rect(`[data-widget="${w}"]`);
   await check('desktop: every panel has a usable size', Object.values(rects).every((r) => r && r.w >= 200 && r.h >= 100), JSON.stringify(Object.fromEntries(Object.entries(rects).map(([k, v]) => [k, v && `${v.w}x${v.h}`]))));
-  await check('desktop: the chart is the biggest panel', rects.chart.w * rects.chart.h > Math.max(...['straddle', 'chain', 'strategies', 'positions'].map((w) => rects[w].w * rects[w].h)));
+  await check('desktop: the chart and the chain, the two panels you trade from, are both big', rects.chart.w >= 400 && rects.chart.h >= 220 && rects.chain.w >= 400 && rects.chain.h >= 300, JSON.stringify({ chart: `${rects.chart.w}x${rects.chart.h}`, chain: `${rects.chain.w}x${rects.chain.h}` }));
   const area = await d.rect('.dk-area');
-  await check('desktop: panels fill the whole area (no gaps, nothing past the edge)', area.r - rects.chain.r <= 8 && area.b - rects.positions.b <= 8 && area.b - rects.straddle.b <= 8 && rects.chart.x - area.x <= 8, JSON.stringify({ area, chain: rects.chain, positions: rects.positions }));
+  await check('desktop: panels fill the whole area (no gaps, nothing past the edge)', area.r - rects.chain.r <= 8 && area.b - rects.positions.b <= 8 && area.b - rects.payoff.b <= 8 && rects.chart.x - area.x <= 8, JSON.stringify({ area, chain: rects.chain, positions: rects.positions }));
   await check('desktop: the whole page does not scroll sideways or up and down', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1 && document.documentElement.scrollHeight <= innerHeight + 1), '');
-  await check('desktop: quick trade shows all of its buttons without scrolling' + (SIZE ? ' (not asked at bigger text: it scrolls instead)' : ''), !!SIZE || await page.$eval('[data-widget="strategies"] .tw-strat', (e) => e.scrollHeight <= e.clientHeight + 2), await page.$eval('[data-widget="strategies"] .tw-strat', (e) => `${e.scrollHeight} > ${e.clientHeight}`));
   await check('desktop: the chart panel draws a chart', await d.waitFor(() => !!document.querySelector('[data-widget="chart"] canvas'), 6000));
   await check('desktop: the straddle panel draws its line', await d.waitFor(() => !!document.querySelector('[data-testid="straddle-chart"]') || !!document.querySelector('[data-testid="straddle-empty"]'), 20000), await page.$eval('[data-widget="straddle"]', (e) => e.innerText.replace(/\n+/g, ' | ').slice(0, 160)).catch(() => ''));
   await page.screenshot({ path: path.join(out, 'trader-desktop-default.png') });
@@ -138,15 +140,20 @@ try {
   await check('desktop: the money strike is in view and highlighted', await page.evaluate(() => { const box = document.querySelector('[data-testid="tm-chain-table"]'); const a = box?.querySelector('[data-atm="1"]'); if (!box || !a) return false; const b = box.getBoundingClientRect(); const r = a.getBoundingClientRect(); return r.top >= b.top - 1 && r.bottom <= b.bottom + 1; }));
   await page.$eval('[data-atm="1"] .oc-cell.ce', (e) => e.click());
   await check('desktop: tapping a price picks the contract (name, lot, price)', await d.waitFor(() => /CE/.test(document.querySelector('[data-testid="tm-chain-sel"]')?.innerText ?? '') && !!document.querySelector('[data-testid="tm-buy"]'), 4000), (await d.text('tm-chain-sel')).replace(/\n/g, ' | '));
+  await check('desktop: the chain has no Buy / Sell buttons on every row any more (one ticket instead)', await page.$$eval('[data-testid="tm-chain-table"] .oc-q', (n) => n.length) === 0);
+  await check('desktop: the ticket has Single | Straddle | Strangle, a lots stepper, Sell and Buy', (await d.has('tk-mode-single')) && (await d.has('tk-mode-straddle')) && (await d.has('tk-mode-strangle')) && (await d.has('tk-lots')) && (await d.has('tm-sell')) && (await d.has('tm-buy')));
   await d.click('tm-buy');
-  await check('desktop: Buy opens an order sheet for that contract', await d.waitFor(() => !!document.querySelector('[data-testid="tm-order"]') && /Buy/.test(document.querySelector('.dialog')?.innerText ?? ''), 6000), (await d.text('tm-order')).replace(/\n/g, ' | ').slice(0, 100));
+  await check('desktop: Buy on a picked contract opens a review for it', await d.waitFor(() => !!document.querySelector('[data-testid="tm-review"]') && /Buy/.test(document.querySelector('.dialog')?.innerText ?? '') && /CE/.test(document.querySelector('.dialog')?.innerText ?? ''), 6000), (await d.text('tm-review')).replace(/\n/g, ' | ').slice(0, 100));
   await page.keyboard.press('Escape');
-  await check('desktop: Escape closes it', await d.waitFor(() => !document.querySelector('[data-testid="tm-order"]'), 3000));
-  const hoverId = await page.$eval('[data-atm="1"] .oc-q.pe .s', (e) => e.getAttribute('data-testid'));
-  await page.$eval(`[data-testid="${hoverId}"]`, (e) => e.click());
-  await check('desktop: the S button on a row opens a Sell order sheet', await d.waitFor(() => !!document.querySelector('[data-testid="tm-order"]') && /Sell/.test(document.querySelector('.dialog')?.innerText ?? ''), 6000));
+  await check('desktop: Escape closes it', await d.waitFor(() => !document.querySelector('[data-testid="tm-review"]'), 3000));
+  await d.click('tm-sell');
+  await check('desktop: Sell opens a Sell review', await d.waitFor(() => !!document.querySelector('[data-testid="tm-review"]') && /Sell/.test(document.querySelector('.dialog')?.innerText ?? ''), 6000));
   await page.keyboard.press('Escape');
-  await check('desktop: Escape closes the Sell sheet too, even pressed the moment it opens', await d.waitFor(() => !document.querySelector('[data-testid="tm-order"]'), 3000));
+  await check('desktop: Escape closes the Sell review too, even pressed the moment it opens', await d.waitFor(() => !document.querySelector('[data-testid="tm-review"]'), 3000));
+  await d.click('tm-order-sheet');
+  await check('desktop: "Limit / SL…" opens the full order sheet for that contract', await d.waitFor(() => !!document.querySelector('[data-testid="tm-order"]'), 6000));
+  await page.keyboard.press('Escape');
+  await check('desktop: Escape closes the order sheet', await d.waitFor(() => !document.querySelector('[data-testid="tm-order"]'), 3000));
 
   // ---- making panels bigger and smaller
   const vsep = await page.$('[role="separator"][aria-orientation="vertical"]');
@@ -164,7 +171,12 @@ try {
   await check('desktop: Shift + arrow moves it ten steps', r2 === r1 - 10, `${r1} -> ${r2}`);
   await check('desktop: the other panels shrank to make room (chain narrower after the chart grew)', (await d.rect('[data-widget="chain"]')).w > 200 && (await d.rect('[data-widget="chain"]')).r <= area.r + 2);
   // dragging with the mouse
-  const hsep = await page.$('.dock [role="separator"][aria-orientation="horizontal"]');
+  const hseps = await page.$$('.dock [role="separator"][aria-orientation="horizontal"]');
+  // the line between the chart and the straddle panel: the one level with the chart's bottom edge (the other one splits the top row from the bottom row)
+  const chartBottom = (await d.rect('[data-widget="chart"]')).b;
+  let hsep = null;
+  for (const h of hseps) { const bb = await h.boundingBox(); if (bb && Math.abs(bb.y + bb.height / 2 - chartBottom) < 12) { hsep = h; break; } }
+  await check('desktop: there is a line between the chart and the straddle panel', !!hsep, String(hseps.length));
   const hid = await hsep.evaluate((e) => e.getAttribute('data-testid'));
   const hb = await hsep.boundingBox();
   const chartH0 = (await d.rect('[data-widget="chart"]')).h;
@@ -199,16 +211,16 @@ try {
   // ---- taking a panel off the screen, putting another in
   await d.click('dk-layouts');
   await d.click('dk-reset');
-  await check('desktop: Reset puts the default layout back', (await widgets()).join(',') === 'chain,chart,positions,straddle,strategies', (await widgets()).join(','));
+  await check('desktop: Reset puts the default layout back', (await widgets()).join(',') === 'chain,chart,payoff,positions,straddle', (await widgets()).join(','));
   await d.click('dk-remove-positions');
-  await check('desktop: ✕ takes Positions off the screen', !(await d.has('dk-positions')) && (await widgets()).join(',') === 'chain,chart,straddle,strategies', (await widgets()).join(','));
+  await check('desktop: ✕ takes Positions off the screen', !(await d.has('dk-positions')) && (await widgets()).join(',') === 'chain,chart,payoff,straddle', (await widgets()).join(','));
   const ar = await d.rect('.dk-area');
-  const sr = await d.rect('[data-widget="strategies"]');
-  await check('desktop: the space is given to the neighbour (no hole where it was)', ar.b - sr.b <= 8 && ar.b - sr.b >= 0, `quick trade bottom ${sr.b}, area bottom ${ar.b}`);
+  const sr = await d.rect('[data-widget="payoff"]');
+  await check('desktop: the space is given to the neighbour (no hole where it was)', ar.b - sr.b <= 8 && ar.b - sr.b >= 0 && sr.w >= ar.w - 16, `payoff bottom ${sr.b}, area bottom ${ar.b}, width ${sr.w}/${ar.w}`);
   await d.click('dk-add');
   await page.waitForSelector(tid('dk-add-menu'), { timeout: 4000 });
   const offered = await page.$$eval('[data-testid="dk-add-menu"] [data-testid^="dk-add-"]', (n) => n.map((x) => x.getAttribute('data-testid').replace('dk-add-', '')).sort());
-  await check('desktop: Add panel offers exactly the panels that are not on the screen', offered.join(',') === 'levels,oichart,payoff,positions', offered.join(','));
+  await check('desktop: Add panel offers exactly the panels that are not on the screen', offered.join(',') === 'levels,oichart,positions,strategies', offered.join(','));
   await d.click('dk-add-oichart');
   await check('desktop: Open interest chart is added', await d.waitFor(() => !!document.querySelector('[data-widget="oichart"]'), 4000));
   const oir = await d.rect('[data-widget="oichart"]');
@@ -224,20 +236,20 @@ try {
   // add one beside another
   await d.click('dk-menu-chain');
   await page.waitForSelector(tid('dk-panel-menu'), { timeout: 4000 });
-  await d.click('dk-below-payoff');
-  await check('desktop: ⋯ > Add below puts Payoff under the chain', (await d.has('dk-payoff')) && (await d.rect('[data-widget="payoff"]')).y > (await d.rect('[data-widget="chain"]')).y, (await widgets()).join(','));
+  await d.click('dk-below-strategies');
+  await check('desktop: ⋯ > Add below puts Quick trade under the chain', (await d.has('dk-strategies')) && (await d.rect('[data-widget="strategies"]')).y > (await d.rect('[data-widget="chain"]')).y, (await widgets()).join(','));
   await check('desktop: Payoff with nothing open says what it needs', (await d.text('payoff-empty')).length > 10 || (await d.text('payoff-chart')).length > 0, (await d.text('payoff-empty')).slice(0, 80));
   // undo walks it all back
   const before = (await widgets()).join(',');
   for (let i = 0; i < 4; i++) { if (await page.$eval(tid('dk-undo'), (e) => e.disabled)) break; await d.click('dk-undo'); }
-  await check('desktop: Undo takes the changes back one by one', (await widgets()).join(',') === 'chain,chart,positions,straddle,strategies' && before !== (await widgets()).join(','), `${before} -> ${(await widgets()).join(',')}`);
-  await check('desktop: Undo is disabled when there is nothing left to undo', await page.$eval(tid('dk-undo'), (e) => e.disabled) || (await widgets()).join(',') === 'chain,chart,positions,straddle,strategies');
+  await check('desktop: Undo takes the changes back one by one', (await widgets()).join(',') === 'chain,chart,payoff,positions,straddle' && before !== (await widgets()).join(','), `${before} -> ${(await widgets()).join(',')}`);
+  await check('desktop: Undo is disabled when there is nothing left to undo', await page.$eval(tid('dk-undo'), (e) => e.disabled) || (await widgets()).join(',') === 'chain,chart,payoff,positions,straddle');
 
   // ---- maximize
   await d.click('dk-max-chain');
   await check('desktop: maximize shows only that panel, full size', (await widgets()).join(',') === 'chain' && (await d.rect('[data-widget="chain"]')).w >= (await d.rect('.dk-area')).w - 16, (await widgets()).join(','));
   await page.keyboard.press('Escape');
-  await check('desktop: Esc brings the layout back', (await widgets()).join(',') === 'chain,chart,positions,straddle,strategies', (await widgets()).join(','));
+  await check('desktop: Esc brings the layout back', (await widgets()).join(',') === 'chain,chart,payoff,positions,straddle', (await widgets()).join(','));
   // ---- ready-made layouts
   await d.click('dk-layouts');
   await page.waitForSelector(tid('dk-layouts-menu'), { timeout: 4000 });
@@ -248,6 +260,96 @@ try {
   await check('desktop: in the Cockpit every panel is big enough to read', Object.values(cw).every((r) => r.w >= 160 && r.h >= 80), JSON.stringify(Object.fromEntries(Object.entries(cw).map(([k, v]) => [k, `${v.w}x${v.h}`]))));
   await page.screenshot({ path: path.join(out, 'trader-desktop-cockpit.png') });
 
+  // ---- the chain ticket and the position cockpit: pick a straddle, add wings, place it, then exit / add / roll / undo from the leg rows
+  const ATM_CE = '[data-testid="tm-chain-table"] [data-atm="1"] .oc-cell.ce';
+  const legCount = () => page.$$eval('[data-testid^="tm-pos-"]', (r) => r.length);
+  const lotsOfRow = (sym) => page.$eval(`[data-testid="tm-pos-${sym}"] .c-lots`, (e) => Number((e.innerText.match(/\d+/) ?? [])[0])).catch(() => -1);
+  await check('desktop: the chain has no per-row Buy/Sell buttons — the ticket under it is the one place to trade', (await page.$$('[data-testid="tm-chain-table"] .oc-q')).length === 0 && (await d.has('tm-chain-sel')));
+  await check('desktop: the ticket starts on Single and tells you what to tap', /tap/i.test(await d.text('tk-info')), await d.text('tk-info'));
+  await check('desktop: Sell and Buy are off until something is picked', await page.$eval(tid('tm-sell'), (e) => e.disabled) && await page.$eval(tid('tm-buy'), (e) => e.disabled));
+  await d.click('tk-mode-straddle');
+  await page.waitForSelector(ATM_CE, { timeout: 8000 });
+  await page.$eval(ATM_CE, (e) => e.click());
+  await check('desktop: Straddle mode — tapping a call price picks the call and the put at that strike', await d.waitFor(() => document.querySelectorAll('[data-atm="1"] .oc-cell.sel').length === 2, 4000));
+  const ti = await d.text('tk-info');
+  await check('desktop: the ticket names the straddle and adds the two prices up', /straddle/i.test(ti) && /=\s*[\d,]+\.\d{2}/.test(ti), ti.replace(/\n/g, ' '));
+  // sell without wings: the review says the loss is unlimited
+  await d.click('tm-sell');
+  await page.waitForSelector(tid('tm-review'), { timeout: 6000 });
+  await check('desktop: selling the straddle bare opens a review that says the loss is unlimited', /max loss\s*Unlimited/i.test((await d.text('tm-review')).replace(/\n+/g, ' ')), (await d.text('tm-review')).replace(/\n+/g, ' ').slice(0, 220));
+  await page.keyboard.press('Escape');
+  await d.waitFor(() => !document.querySelector('[data-testid="tm-review"]'), 3000);
+  await check('desktop: nothing is placed by only reviewing', (await legCount()) === 0);
+  // with hedge wings: four legs and a limited loss
+  await page.$eval(tid('tk-wings'), (e) => e.click());
+  await d.waitFor(() => document.querySelector('[data-testid="tk-wings"]')?.checked === true, 3000);
+  await d.click('tm-sell');
+  await page.waitForSelector(tid('tm-review'), { timeout: 6000 });
+  const wr = (await d.text('tm-review')).replace(/\n+/g, ' ');
+  await check('desktop: with Hedge wings the review has four legs and a limited loss', ((wr.match(/\b(CE|PE)\b/g) ?? []).length >= 4) && /max loss\s*[−-]?[\d,]+/i.test(wr) && !/max loss\s*Unlimited/i.test(wr), wr.slice(0, 260));
+  await d.click('tm-place');
+  await check('desktop: placing it opens four legs in Positions', await d.waitFor(() => document.querySelectorAll('[data-testid^="tm-pos-"]').length === 4, 8000), String(await legCount()));
+  // (the mock hub's wing prices are synthetic and dearer than the body, so this one opens for a small debit — the summary has to say so either way)
+  await check('desktop: the cockpit summary shows open P&L and what the position opened for (credit or debit)', await d.waitFor(() => { const s = document.querySelector('[data-testid="tm-summary"]')?.innerText ?? ''; return /open p&l/i.test(s) && /(credit|debit)/i.test(s); }, 6000), (await d.text('tm-summary')).replace(/\n+/g, ' | '));
+  await d.click('dk-max-positions');
+  await check('desktop: with room (the panel maximized) it also shows paper margin, max profit, max loss and break-evens', await d.waitFor(() => { const s = (document.querySelector('[data-testid="tm-summary"]')?.innerText ?? '').replace(/\n+/g, ' '); return /margin/i.test(s) && /max profit/i.test(s) && /max loss/i.test(s) && /break-?evens?/i.test(s); }, 5000), (await d.text('tm-summary')).replace(/\n+/g, ' | '));
+  await page.screenshot({ path: path.join(out, 'trader-desktop-positions-max.png') });
+  await page.keyboard.press('Escape');
+  await d.waitFor(() => document.querySelectorAll('[data-widget]').length > 1, 3000);
+  const sold = await page.$eval('[data-testid^="tm-pos-"]', (e) => e.getAttribute('data-testid').replace('tm-pos-', ''));
+  await check('desktop: the first row is a sold leg (sold legs are listed first)', await page.$eval(tid(`tm-pos-${sold}`), (e) => !!e.querySelector('.cp-side.sold')));
+  await page.screenshot({ path: path.join(out, 'trader-desktop-cockpit-legs.png') });
+  // +1 lot, Exit ½, Undo
+  await check('desktop: a single-lot leg cannot be halved (Exit ½ is off)', await page.$eval(tid(`tm-half-${sold}`), (e) => e.disabled));
+  await d.click(`tm-add-${sold}`);
+  await check('desktop: +1 lot adds a lot to that leg only', await d.waitFor((s) => { const e = document.querySelector(`[data-testid="tm-pos-${s}"] .c-lots`); return !!e && Number((e.innerText.match(/\d+/) ?? [])[0]) === 2; }, 6000, sold) && (await legCount()) === 4, `${await lotsOfRow(sold)} lots, ${await legCount()} legs`);
+  await check('desktop: Exit ½ is now available', await d.waitFor((s) => document.querySelector(`[data-testid="tm-half-${s}"]`)?.disabled === false, 4000, sold));
+  await d.click(`tm-half-${sold}`);
+  await check('desktop: Exit ½ takes half the lots off that leg', await d.waitFor((s) => { const e = document.querySelector(`[data-testid="tm-pos-${s}"] .c-lots`); return !!e && Number((e.innerText.match(/\d+/) ?? [])[0]) === 1; }, 6000, sold), String(await lotsOfRow(sold)));
+  await check('desktop: an Undo button appears after an exit', await d.waitFor(() => !!document.querySelector('[data-testid="tm-undo"]'), 4000));
+  await d.click('tm-undo');
+  await check('desktop: Undo puts the book back exactly (two lots again)', await d.waitFor((s) => { const e = document.querySelector(`[data-testid="tm-pos-${s}"] .c-lots`); return !!e && Number((e.innerText.match(/\d+/) ?? [])[0]) === 2; }, 6000, sold), String(await lotsOfRow(sold)));
+  // the Exit menu: leaving the hedges alone is safe, taking them off leaves shorts bare — and says so
+  await d.click('tm-exit-menu');
+  await page.waitForSelector(tid('tm-exit-menu-body'), { timeout: 4000 });
+  await check('desktop: the Exit menu warns before Exit bought legs leaves a short bare', await d.has('tm-exit-bought-warn'), (await d.text('tm-exit-menu-body')).replace(/\n+/g, ' | ').slice(0, 260));
+  await check('desktop: Exit sold legs (hedges stay) carries no warning', !(await d.has('tm-exit-sold-warn')));
+  await sleep(400); // let the menu finish fading in
+  await page.screenshot({ path: path.join(out, 'trader-desktop-exitmenu.png') });
+  await d.click('tm-exit-sold');
+  await check('desktop: Exit sold legs buys back the two sold legs and keeps the hedges', await d.waitFor(() => document.querySelectorAll('[data-testid^="tm-pos-"]').length === 2 && !document.querySelector('.cp-side.sold'), 6000), String(await legCount()));
+  await d.click('tm-undo');
+  await check('desktop: Undo brings all four legs back', await d.waitFor(() => document.querySelectorAll('[data-testid^="tm-pos-"]').length === 4, 6000), String(await legCount()));
+  // Roll
+  await d.click(`tm-roll-${sold}`);
+  await page.waitForSelector(tid(`tm-roll-sheet-${sold}`), { timeout: 4000 });
+  await check('desktop: Roll offers strikes with the cash difference', /credit|debit/i.test(await d.text(`tm-roll-sheet-${sold}`)), (await d.text(`tm-roll-sheet-${sold}`)).replace(/\n+/g, ' | ').slice(0, 200));
+  await sleep(400); // let the menu finish fading in
+  await page.screenshot({ path: path.join(out, 'trader-desktop-roll.png') });
+  await page.$eval(`[data-testid="tm-roll-sheet-${sold}"] .cp-opt:not([disabled])`, (e) => e.click());
+  await check('desktop: Roll moves that leg to the new strike (old contract gone, still four legs)', await d.waitFor((s) => !document.querySelector(`[data-testid="tm-pos-${s}"]`) && document.querySelectorAll('[data-testid^="tm-pos-"]').length === 4, 8000, sold), String(await legCount()));
+  // risk rules: input is checked, saved on this device, and says honestly that it only runs while this page is open
+  await d.click('tm-cp-rules');
+  await page.waitForSelector(tid('rule-target'), { timeout: 4000 });
+  await page.type(tid('rule-target'), 'abc');
+  await check('desktop: Rules rejects a target that is not a number', await d.waitFor(() => !!document.querySelector('[data-testid="rule-error"]') && document.querySelector('[data-testid="rule-on"]')?.disabled === true, 3000));
+  await page.$eval(tid('rule-target'), (e) => { e.value = ''; e.dispatchEvent(new Event('input', { bubbles: true })); });
+  await page.type(tid('rule-target'), '5000');
+  await check('desktop: a valid target clears the error and enables Start watching', await d.waitFor(() => !document.querySelector('[data-testid="rule-error"]') && document.querySelector('[data-testid="rule-on"]')?.disabled === false, 3000));
+  await d.click('rule-on');
+  await check('desktop: Start watching says it is watching', await d.waitFor(() => /watching/i.test(document.querySelector('[data-testid="rule-status"]')?.innerText ?? ''), 4000), await d.text('rule-status'));
+  await check('desktop: the rule is saved on this device', await page.evaluate(() => { try { const v = JSON.parse(localStorage.getItem('hdc.trader.rules.v1') || 'null'); return !!v && v.v === 1 && JSON.stringify(v.rules).includes('5000'); } catch { return false; } }));
+  await check('desktop: the Rules tab states the limit (only while this page is open, paper only)', /open|this page|browser/i.test(await d.text('tm-rules')), (await d.text('tm-rules')).replace(/\n+/g, ' | ').slice(0, 220));
+  await d.click('rule-off');
+  await check('desktop: Stop watching turns it off', await d.waitFor(() => !/watching/i.test(document.querySelector('[data-testid="rule-status"]')?.innerText ?? '') || !!document.querySelector('[data-testid="rule-on"]'), 4000));
+  await d.click('tm-cp-legs');
+  // Exit all is two taps: the first only arms it
+  await d.click('tm-close-all');
+  await check('desktop: the first tap on Exit all only arms it — nothing is closed', await d.waitFor(() => /again/i.test(document.querySelector('[data-testid="tm-close-all"]')?.innerText ?? ''), 3000) && (await legCount()) === 4, await d.text('tm-close-all'));
+  await d.click('tm-close-all');
+  await check('desktop: the second tap closes every leg', await d.waitFor(() => !!document.querySelector('[data-testid="tm-no-positions"]'), 8000));
+  await d.click('tk-mode-single');
+
   // ---- quick trade -> review -> place (Paper), then positions, open P&L, payoff, breakevens on the chart
   await d.click('tm-sell-straddle');
   await page.waitForSelector(tid('tm-review'), { timeout: 6000 });
@@ -257,7 +359,7 @@ try {
   await page.screenshot({ path: path.join(out, 'trader-desktop-review.png') });
   await d.click('tm-place');
   await check('desktop: Place orders fills them in Paper and closes the review', await d.waitFor(() => !document.querySelector('[data-testid="tm-review"]'), 6000));
-  await check('desktop: Positions now lists two short contracts', await d.waitFor(() => document.querySelectorAll('[data-testid="tm-positions"] tbody tr').length === 2, 8000), String(await page.$$eval('[data-testid="tm-positions"] tbody tr', (r) => r.length)));
+  await check('desktop: Positions now lists two short contracts', await d.waitFor(() => document.querySelectorAll('[data-testid^="tm-pos-"]').length === 2, 8000), String(await page.$$eval('[data-testid^="tm-pos-"]', (r) => r.length)));
   await check('desktop: open P&L in the strip is now a number', await d.waitFor(() => /\d/.test(document.querySelector('[data-testid="tm-open-pnl"]')?.innerText ?? ''), 8000), await d.text('tm-open-pnl'));
   await check('desktop: the chain marks the held strikes', await page.$$eval('[data-testid="tm-chain-table"] .oc-strike i.pos', (n) => n.length >= 2));
   await check('desktop: Payoff draws the expiry picture with max profit / loss and breakevens', await d.waitFor(() => !!document.querySelector('[data-testid="payoff-chart"]') && /breakeven/i.test(document.querySelector('[data-widget="payoff"]')?.innerText ?? ''), 8000), (await page.$eval('[data-widget="payoff"]', (e) => e.innerText.replace(/\n+/g, ' | ').slice(0, 200)).catch(() => '')));
@@ -274,8 +376,8 @@ try {
   // closing
   const firstClose = await page.$eval('[data-testid="tm-positions"] [data-testid^="tm-close-"]:not([data-testid="tm-close-all"])', (e) => e.getAttribute('data-testid'));
   await page.$eval(tid(firstClose), (e) => e.click());
-  await check('desktop: Close on one row closes just that contract', await d.waitFor(() => document.querySelectorAll('[data-testid="tm-positions"] tbody tr').length === 1, 6000));
-  await d.click('tm-close-all');
+  await check('desktop: Close on one row closes just that contract', await d.waitFor(() => document.querySelectorAll('[data-testid^="tm-pos-"]').length === 1, 6000));
+  await exitAll(d);
   await check('desktop: Close all empties Positions', await d.waitFor(() => !!document.querySelector('[data-testid="tm-no-positions"]'), 6000));
   await check('desktop: open P&L goes back to a dash', await d.waitFor(() => (document.querySelector('[data-testid="tm-open-pnl"]')?.innerText ?? '').trim() === '–', 5000), await d.text('tm-open-pnl'));
   // a strangle and an iron fly also build
@@ -283,9 +385,9 @@ try {
   await page.waitForSelector(tid('tm-review'), { timeout: 6000 });
   await check('desktop: Sell iron fly shows four legs', ((await d.text('tm-review')).match(/\b(CE|PE)\b/g) ?? []).length >= 4, (await d.text('tm-review')).replace(/\n+/g, ' | ').slice(0, 220));
   await d.click('tm-place');
-  await check('desktop: the iron fly is placed as four positions', await d.waitFor(() => document.querySelectorAll('[data-testid="tm-positions"] tbody tr').length === 4, 8000), String(await page.$$eval('[data-testid="tm-positions"] tbody tr', (r) => r.length)));
+  await check('desktop: the iron fly is placed as four positions', await d.waitFor(() => document.querySelectorAll('[data-testid^="tm-pos-"]').length === 4, 8000), String(await page.$$eval('[data-testid^="tm-pos-"]', (r) => r.length)));
   await check('desktop: an iron fly has a limited loss', await d.waitFor(() => /max loss\s*[−-]?[\d,]+/i.test((document.querySelector('[data-widget="payoff"]')?.innerText ?? '').replace(/\n+/g, ' ')), 6000), (await page.$eval('[data-widget="payoff"]', (e) => e.innerText.replace(/\n+/g, ' ').slice(0, 140)).catch(() => '')));
-  await d.click('tm-close-all');
+  await exitAll(d);
   await d.waitFor(() => !!document.querySelector('[data-testid="tm-no-positions"]'), 6000);
 
   // ---- Paper / Live
@@ -350,6 +452,11 @@ try {
   const ch0 = (await p.rect(tid('tm-pchart'))).h;
   await check('phone: the chart takes about 40% of the screen by default', ch0 > vh * 0.3 && ch0 < vh * 0.5, `${ch0}px of ${vh}px`);
   await check('phone: the chain tab is showing, with strikes', await p.waitFor(() => document.querySelectorAll('[data-testid="tm-chain-table"] .oc-row[data-strike]').length > 5, 30000));
+  // "on screen" means the user can actually tap it: the element at its centre is the element itself, not the bottom bar or something scrolled away
+  const reachable = (id) => phone.evaluate((sel) => { const e = document.querySelector(sel); const bar = document.querySelector('[data-testid="tm-pbar"]'); const body = document.querySelector('[data-testid="tm-pbody"]'); if (!e || !bar || !body) return false; const r = e.getBoundingClientRect(); const b = bar.getBoundingClientRect(); const bd = body.getBoundingClientRect(); return r.width >= 30 && r.x >= 0 && r.right <= 392 && r.bottom <= b.top + 1 && r.y >= bd.y - 1; }, tid(id));
+  const ticketIds = ['tk-mode-single', 'tk-mode-straddle', 'tk-mode-strangle', 'tk-lots', 'tm-sell', 'tm-buy'];
+  const reach = await Promise.all(ticketIds.map(reachable));
+  await check('phone: the ticket (Single / Straddle / Strangle, lots, Sell, Buy) is fully on screen — above the bottom bar, not scrolled away', reach.every(Boolean), JSON.stringify(Object.fromEntries(ticketIds.map((id, i) => [id, reach[i]]))) + ' ' + JSON.stringify(await p.rect(tid('tm-sell'))));
   const phoneTabs = await phone.$$eval('[data-testid^="tm-tab-"]', (b) => b.map((x) => x.getAttribute('data-testid').replace('tm-tab-', '')));
   await check('phone: the default tabs are Chain, Positions, Straddle, Payoff', phoneTabs.join(',') === 'chain,positions,straddle,payoff', phoneTabs.join(','));
   await check('phone: no sideways scrolling', await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), '');
@@ -382,10 +489,17 @@ try {
   await check('phone: the bar shows a profit or loss number', await p.waitFor(() => /\d/.test(document.querySelector('[data-testid="tm-pbar-pnl"]')?.innerText ?? ''), 6000), await p.text('tm-pbar-pnl'));
   await phone.screenshot({ path: path.join(out, 'trader-phone-position.png') });
   await p.click('tm-tab-positions');
-  await check('phone: Positions tab lists the two contracts', await p.waitFor(() => document.querySelectorAll('[data-testid="tm-positions"] tbody tr').length === 2, 6000));
+  await check('phone: Positions tab lists the two contracts', await p.waitFor(() => document.querySelectorAll('[data-testid^="tm-pos-"]').length === 2, 6000));
+  const legCards = async () => phone.$$eval('[data-testid^="tm-pos-"]', (cards) => cards.map((c) => ({ right: Math.round(c.getBoundingClientRect().right), bs: [...c.querySelectorAll('.cp-btn')].map((b) => { const q = b.getBoundingClientRect(); return { x: Math.round(q.x), r: Math.round(q.right), h: Math.round(q.height) }; }) })));
+  await sleep(400);
+  const lc = await legCards();
+  await check('phone: each leg is a card with four buttons, all at least 36px tall, all inside the screen', lc.length === 2 && lc.every((c) => c.right <= 392 && c.bs.length === 4 && c.bs.every((b) => b.h >= 36 && b.x >= 0 && b.r <= 392)), JSON.stringify(lc));
+  await phone.screenshot({ path: path.join(out, 'trader-phone-cockpit.png') });
   await p.click('tm-tab-payoff');
   await check('phone: Payoff tab draws the picture', await p.waitFor(() => !!document.querySelector('[data-testid="payoff-chart"]'), 6000));
   await check('phone: still no sideways scrolling with a position open', await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await p.click('tm-pbar-closeall');
+  await check('phone: the first tap on Exit all only arms it (nothing is closed yet)', await p.waitFor(() => /again/i.test(document.querySelector('[data-testid="tm-pbar-closeall"]')?.innerText ?? '') && !!document.querySelector('[data-testid="tm-pbar-pnl"]') && (document.querySelector('[data-testid="tm-pbar-pnl"]').innerText ?? '').trim() !== '–', 3000), await p.text('tm-pbar'));
   await p.click('tm-pbar-closeall');
   await check('phone: Close all in the bar closes everything (P&L back to a dash, button off)', await p.waitFor(() => (document.querySelector('[data-testid="tm-pbar-pnl"]')?.innerText ?? '').trim() === '–' && document.querySelector('[data-testid="tm-pbar-closeall"]')?.disabled === true, 6000), await p.text('tm-pbar'));
   // Paper | Live lives in the bottom bar on a phone

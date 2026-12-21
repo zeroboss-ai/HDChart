@@ -458,6 +458,17 @@ export class PaperBook {
     this.state = freshState();
     this.commit();
   }
+
+  /** an independent copy of the book as it is now (the Trader page keeps one before each exit, so "Undo" can put it back exactly) */
+  snapshot(): PaperState {
+    return JSON.parse(JSON.stringify(this.state)) as PaperState;
+  }
+
+  /** put the book back exactly as a snapshot of it had been (cash, positions, orders and the realized profit all return) */
+  restore(s: PaperState): void {
+    this.state = JSON.parse(JSON.stringify(s)) as PaperState;
+    this.commit();
+  }
 }
 
 /** a limit order (or a triggered stop-limit) is touched: a BUY by a price at or below its limit, a SELL by one at or above it */

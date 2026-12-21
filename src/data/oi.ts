@@ -150,6 +150,37 @@ export function windowAround(rows: readonly OiRow[], price: number | undefined, 
   return rows.slice(Math.max(0, at - n), Math.min(rows.length, at + n + 1));
 }
 
+/** the strike in `rows` closest to `price` (the middle row when there is no price); undefined when empty */
+export function nearestStrike(rows: readonly OiRow[], price: number | undefined): number | undefined {
+  if (rows.length === 0) return undefined;
+  if (price === undefined || !Number.isFinite(price) || price <= 0) return rows[Math.floor(rows.length / 2)].strike;
+  let best = rows[0].strike;
+  let d = Math.abs(best - price);
+  for (let i = 1; i < rows.length; i++) {
+    const x = Math.abs(rows[i].strike - price);
+    if (x < d) {
+      d = x;
+      best = rows[i].strike;
+    }
+  }
+  return best;
+}
+
+/** keep only rows within [minStrike, maxStrike] (either bound optional) */
+export function filterStrikeRange(rows: readonly OiRow[], minStrike: number | null, maxStrike: number | null): OiRow[] {
+  if (minStrike === null && maxStrike === null) return [...rows];
+  return rows.filter((r) => (minStrike === null || r.strike >= minStrike) && (maxStrike === null || r.strike <= maxStrike));
+}
+
+/** whole IST days remaining until an expiry date string "YYYY-MM-DD" (0 on expiry day) */
+export function daysToExpiry(expiry: string, nowMs = Date.now()): number | undefined {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(expiry);
+  if (!m) return undefined;
+  const expDay = Math.floor(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / 86_400_000);
+  const istToday = Math.floor((nowMs + 5.5 * 3_600_000) / 86_400_000);
+  return Math.max(0, expDay - istToday);
+}
+
 /** the largest value a bar will show in a set of rows, for scaling (never 0, so a flat chart does not divide by it) */
 export function barMax(rows: readonly OiRow[], by: 'oi' | 'change'): number {
   let m = 0;

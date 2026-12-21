@@ -5,17 +5,18 @@
 //          expires by itself. Every live order is reviewed on screen before it is sent.
 // The broker order code behind Live has never been run against a real account by its author, and the tab says so.
 
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { CircleCheck, Circle, Eye, EyeOff, KeyRound, RefreshCw, ShieldAlert, ShieldCheck, TriangleAlert, X } from 'lucide-preact';
-import type { BrokerOrder, EgressResult, OrderRequest, TradeCheckResult, TradeProduct, TradeSide, TradeStatus } from '../../shared/protocol';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { CircleCheck, Circle, RefreshCw, ShieldAlert, ShieldCheck, TriangleAlert, X } from 'lucide-preact';
+import type { BrokerOrder, OrderRequest, TradeCheckResult, TradeProduct, TradeSide, TradeStatus } from '../../shared/protocol';
 import { SHORT_MARGIN_PCT, type PaperOrder, type PaperOrderType } from '../data/paper';
-import { liveBlocker, maskProxy } from '../data/tradeApi';
+import { maskProxy } from '../data/tradeApi';
+import { StaticIpCard } from './StaticIp';
 import type { SymbolInfo } from '../types';
 import { workspace } from '../state/workspace';
-import { data, dialog, toast, useSymbol } from './store';
+import { data, dialog, sideTab, toast, useSymbol } from './store';
 import {
-  canTrade, clearLiveState, errText, lastPrices, liveListError, liveOrders, livePositions, optionFacts, orderDraft, paperBook, paperTick, proxyStore, qtyLabel, refreshLiveLists,
-  refreshTradeStatus, restoreSavedProxy, setLastPrice, tradeApi, tradeMode, tradeStatus, tradeStatusNote,
+  canTrade, clearLiveState, errText, lastPrices, liveListError, liveOrders, livePositions, optionFacts, orderDraft, paperBook, paperTick, qtyLabel, refreshLiveLists,
+  refreshTradeStatus, restoreSavedProxy, setDailyTradeMode, setLastPrice, tradeApi, tradeMode, tradeStatus, tradeStatusNote, type TradeMode,
 } from './trade';
 
 const inr = (n: number, d = 2): string => n.toLocaleString('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -85,14 +86,7 @@ export function TradePanel() {
 
   return (
     <div class="trade" data-testid="trade-panel">
-      <div class="trade-modes" role="group" aria-label="Trading mode">
-        <button class={mode === 'paper' ? 'on' : ''} data-testid="trade-mode-paper" aria-pressed={mode === 'paper'} onClick={() => (tradeMode.value = 'paper')}>
-          Paper
-        </button>
-        <button class={`${mode === 'live' ? 'on ' : ''}live`} data-testid="trade-mode-live" aria-pressed={mode === 'live'} onClick={() => (tradeMode.value = 'live')}>
-          Live
-        </button>
-      </div>
+      <TradeModeStrip mode={mode} onChangeInSettings={() => (sideTab.value = 'settings')} />
       {mode === 'paper' ? <PaperNote /> : <LiveSetup />}
       <Ticket sym={sym} mode={mode} />
       {mode === 'paper' ? <PaperBlotter /> : <LiveBlotter />}
@@ -100,10 +94,20 @@ export function TradePanel() {
   );
 }
 
+export function TradeModeStrip({ mode, onChangeInSettings }: { mode: TradeMode; onChangeInSettings: () => void }) {
+  return (
+    <div class={`tm-strip ${mode}`} data-testid="trade-mode-strip">
+      <span class={`tm-badge ${mode}`}>{mode === 'live' ? 'LIVE MODE' : 'PAPER MODE'}</span>
+      <span class="tm-strip-note">{mode === 'live' ? 'Real broker orders (set for today)' : 'Practice balance · no real money'}</span>
+      <button class="tm-strip-link" type="button" onClick={onChangeInSettings} data-testid="mode-go-settings">
+        Settings
+      </button>
+    </div>
+  );
+}
+
 /**
- * The order sheet inside the option chain: the same ticket as the Trade tab (and the same Paper / Live switch), for the contract picked in the chain.
- * Paper is where a visit starts. Live needs the setup in the Trade tab (broker login, the server's switch, a checked proxy, arming); the ticket says
- * which step is missing.
+ * The order sheet inside the option chain: uses the Paper / Live mode chosen once a day in Settings.
  */
 export function OrderSheet({ sym, side, onOpenTrade }: { sym: SymbolInfo | null | undefined; side: TradeSide; onOpenTrade: () => void }) {
   const mode = tradeMode.value;
@@ -114,28 +118,21 @@ export function OrderSheet({ sym, side, onOpenTrade }: { sym: SymbolInfo | null 
   }, []);
   return (
     <div class="oc-ordersheet" data-testid="chain-ordersheet">
-      <div class="trade-modes" role="group" aria-label="Trading mode">
-        <button class={mode === 'paper' ? 'on' : ''} data-testid="sheet-mode-paper" aria-pressed={mode === 'paper'} onClick={() => (tradeMode.value = 'paper')}>
-          Paper
-        </button>
-        <button class={`${mode === 'live' ? 'on ' : ''}live`} data-testid="sheet-mode-live" aria-pressed={mode === 'live'} onClick={() => (tradeMode.value = 'live')}>
-          Live
-        </button>
-      </div>
+      <TradeModeStrip mode={mode} onChangeInSettings={() => (sideTab.value = 'settings')} />
       {mode === 'paper' ? (
         <PaperNote />
       ) : (
-        <div class="trade-warn" data-testid="sheet-live-note">
-          <TriangleAlert size={15} />
+        <div class="trade-warn compact" data-testid="sheet-live-note">
+          <TriangleAlert size={14} />
           <span>
-            <b>Live</b> sends a real order to your own broker account. Option orders are the newest, least-tested part: the code has never been run against a real account by its author, so start with one lot and check your broker’s order list.
+            <b>Live:</b> real broker order (untested on live account — start with 1 lot).
           </span>
         </div>
       )}
       <Ticket key={`${sym?.id ?? ''}:${side}`} sym={sym} mode={mode} side0={side} />
       <div class="trade-row end">
         <button class="btn" data-testid="sheet-open-trade" onClick={onOpenTrade}>
-          {mode === 'paper' ? 'Positions & orders in the Trade tab' : 'Live setup & orders in the Trade tab'}
+          {mode === 'paper' ? 'View paper positions & orders' : 'View live setup & orders'}
         </button>
       </div>
     </div>
@@ -218,131 +215,12 @@ function Step(props: { n: number; done: boolean; label: string; detail?: string;
 }
 
 function ProxyStep({ st }: { st: TradeStatus }) {
-  const [text, setText] = useState('');
-  const [show, setShow] = useState(false);
-  const [remember, setRemember] = useState(true);
-  const [busy, setBusy] = useState<'' | 'save' | 'check' | 'clear'>('');
-  const [err, setErr] = useState('');
-  const [egress, setEgress] = useState<EgressResult | null>(null);
-  const savedLocally = useMemo(() => proxyStore.load() !== null, [st.proxy?.host]);
-
-  const run = async (what: 'save' | 'check' | 'clear', f: () => Promise<void>): Promise<void> => {
-    setBusy(what);
-    setErr('');
-    try {
-      await f();
-    } catch (e) {
-      setErr(errText(e));
-    } finally {
-      setBusy('');
-      void refreshTradeStatus();
-    }
-  };
-  const checkIp = async (): Promise<void> => {
-    const r = await tradeApi.checkIp();
-    setEgress(r);
-  };
-
   const ready = st.networkReady;
   return (
-    <Step n={2} done={ready} label="Static IP (proxy)" detail={st.proxy ? st.proxy.host : st.allowDirect ? 'optional on this server' : undefined}>
-      {ready && st.proxy?.ip ? (
-        <div class="trade-ip" data-testid="trade-ip">
-          Your orders leave from <b>{st.proxy.ip}</b>. Register exactly this IP in your broker's API settings.
-        </div>
-      ) : null}
-      {ready && !st.proxy ? <div class="trade-ip">This server sends orders from its own IP. Register that IP with your broker.</div> : null}
+    <Step n={2} done={ready} label="Static IP" detail={st.proxy ? st.proxy.host : ready ? 'default IP' : undefined}>
       {!ready && st.networkMessage ? <div class="muted small">{st.networkMessage}</div> : null}
-      <div class="muted small">
-        Brokers accept orders only from the static IP you registered. Buy one from a provider such as staticip.in and paste its HTTP/HTTPS proxy address here. Only your orders use it.
-      </div>
-      {!st.proxy ? (
-        <>
-          <div class="trade-row">
-            <input
-              class="input"
-              data-testid="trade-proxy-input"
-              type={(show ? 'text' : 'password') as 'text'}
-              autocomplete="off"
-              spellcheck={false}
-              placeholder="http://user:password@host:port"
-              aria-label="Static IP proxy address"
-              value={text}
-              onInput={(e) => setText((e.currentTarget as HTMLInputElement).value)}
-            />
-            <button class="ibtn" aria-label={show ? 'Hide the proxy address' : 'Show the proxy address'} onClick={() => setShow(!show)}>
-              {show ? <EyeOff size={15} /> : <Eye size={15} />}
-            </button>
-          </div>
-          <label class="check small">
-            <input type="checkbox" checked={remember} onChange={() => setRemember(!remember)} />
-            Remember on this device
-          </label>
-          <div class="trade-row">
-            <button
-              class="btn primary"
-              data-testid="trade-proxy-save"
-              disabled={!text.trim() || busy !== ''}
-              onClick={() =>
-                void run('save', async () => {
-                  const t = text.trim();
-                  await tradeApi.setProxy(t);
-                  if (remember) proxyStore.save(t);
-                  else proxyStore.forget();
-                  setText('');
-                  setShow(false);
-                  setEgress(null);
-                  await checkIp(); // go straight to the IP check: that is what the visitor wants to know
-                })
-              }
-            >
-              <KeyRound size={14} /> {busy === 'save' ? 'Checking…' : 'Save & check IP'}
-            </button>
-            {savedLocally ? (
-              <button class="btn" disabled={busy !== ''} onClick={() => void run('save', async () => { const s = proxyStore.load(); if (s) { await tradeApi.setProxy(s); setEgress(null); await checkIp(); } })}>
-                Use saved
-              </button>
-            ) : null}
-          </div>
-        </>
-      ) : (
-        <div class="trade-row">
-          <button class="btn" data-testid="trade-proxy-check" disabled={busy !== ''} onClick={() => void run('check', checkIp)}>
-            <RefreshCw size={14} /> {busy === 'check' ? 'Checking…' : 'Check IP'}
-          </button>
-          <button
-            class="btn danger"
-            data-testid="trade-proxy-clear"
-            disabled={busy !== ''}
-            onClick={() =>
-              void run('clear', async () => {
-                await tradeApi.clearProxy();
-                proxyStore.forget();
-                setEgress(null);
-              })
-            }
-          >
-            <X size={14} /> Remove
-          </button>
-        </div>
-      )}
-      {egress ? (
-        <div class={egress.ok ? 'muted small' : 'trade-result bad'} role="status" data-testid="trade-egress">
-          {egress.ok ? 'IP check passed.' : egress.message}
-          {egress.direct || egress.viaProxy ? (
-            <div class="muted small">
-              {egress.direct ? `This server: ${egress.direct}. ` : ''}
-              {egress.viaProxy ? `Through your proxy: ${egress.viaProxy}.` : ''}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-      {err ? (
-        <div class="trade-result bad" role="alert" data-testid="trade-proxy-error">
-          {err}
-        </div>
-      ) : null}
-      {st.proxy && !st.proxy.ip && !egress ? <div class="muted small">Press “Check IP” to confirm the proxy gives you a different IP before orders are allowed.</div> : null}
+      <div class="muted small">Brokers accept orders only from the IP you registered with them. Choose the IP your orders leave from.</div>
+      <StaticIpCard st={st} signedIn />
     </Step>
   );
 }
@@ -412,8 +290,6 @@ function ArmStep({ st, now }: { st: TradeStatus; now: number }) {
 
 // ------------------------------------------------------------------------------------------------ order ticket
 
-type Review = { req: OrderRequest } | null;
-
 /** The order ticket. `side0` starts it on Buy or Sell (the option chain's order sheet uses it). Shares are ordered in shares; an option in LOTS
  *  (the order itself carries units = lots × lot size, which is what the broker and the paper book count). */
 export function Ticket({ sym, mode, side0 }: { sym: SymbolInfo | null | undefined; mode: 'paper' | 'live'; side0?: TradeSide }) {
@@ -426,7 +302,6 @@ export function Ticket({ sym, mode, side0 }: { sym: SymbolInfo | null | undefine
   const [msg, setMsg] = useState<{ kind: 'ok' | 'bad'; text: string } | null>(null);
   const [checking, setChecking] = useState(false);
   const [check, setCheck] = useState<TradeCheckResult | null>(null);
-  const [review, setReview] = useState<Review>(null);
   const [sending, setSending] = useState(false);
   const last = useLastPrice(sym);
   const st = tradeStatus.value;
@@ -442,7 +317,6 @@ export function Ticket({ sym, mode, side0 }: { sym: SymbolInfo | null | undefine
     setPrice('');
     setTrigger('');
     setCheck(null);
-    setReview(null);
     setMsg(null);
   }, [sym?.id, mode]);
   // pre-fill the limit price with the last price ONCE per symbol, when it is first known — never again, so deleting the digits to type
@@ -451,10 +325,9 @@ export function Ticket({ sym, mode, side0 }: { sym: SymbolInfo | null | undefine
     if (prefilled.current || last === undefined || !sym) return;
     prefilled.current = true;
     setPrice(last.toFixed(Math.max(0, Math.min(4, sym.precision ?? 2))));
-  }, [last, sym?.id]);
+  }, [last, sym?.id, mode]);
   useEffect(() => {
     setCheck(null);
-    setReview(null);
   }, [side, product, qty, price, trigger, otype]);
   // live orders are limit-only: switching to Live drops a market or stop choice
   useEffect(() => {
@@ -481,7 +354,6 @@ export function Ticket({ sym, mode, side0 }: { sym: SymbolInfo | null | undefine
       setSide(draft.side);
       setMsg(null);
       setCheck(null);
-      setReview(null);
       return;
     }
     const dp = Math.max(0, Math.min(4, sym.precision ?? 2));
@@ -498,7 +370,6 @@ export function Ticket({ sym, mode, side0 }: { sym: SymbolInfo | null | undefine
     if (type !== 'SL-M') setTrigger('');
     setMsg(null);
     setCheck(null);
-    setReview(null);
   }, [draft, sym?.id, mode]);
   useEffect(() => {
     if ((otype !== 'SL' && otype !== 'SL-M') || triggerTouched.current || last === undefined || !sym || trigger !== '') return;
@@ -527,7 +398,6 @@ export function Ticket({ sym, mode, side0 }: { sym: SymbolInfo | null | undefine
   // selling an option you may not hold: what a paper short blocks (a rough stand-in for SPAN; see data/paper.ts)
   const shortNote = isOption && side === 'SELL' && opt && Number.isFinite(q) ? Math.round(q * opt.strike * SHORT_MARGIN_PCT) : undefined;
   const tickable = canTrade(sym, mode);
-  const blocker = mode === 'live' ? liveBlocker(st, note) : null;
   const step = sym && sym.tickSize > 0 ? sym.tickSize : 0.05;
 
   const placePaper = (): void => {
@@ -567,18 +437,31 @@ export function Ticket({ sym, mode, side0 }: { sym: SymbolInfo | null | undefine
     }
   };
 
-  const send = async (): Promise<void> => {
-    if (!review) return;
+  const hardBlocker =
+    !st
+      ? note === 'not_connected'
+        ? 'Connect your broker first.'
+        : 'Could not read trading status from the server.'
+      : !st.enabled
+        ? 'Placing real orders is switched off on this server.'
+        : !st.supported
+          ? 'Real orders are not available for this broker yet.'
+          : !st.networkReady
+            ? (st.networkMessage ?? 'Add your static-IP proxy in Connect.')
+            : null;
+
+  const sendDirect = async (): Promise<void> => {
+    if (!order || sending) return;
     setSending(true);
+    setMsg(null);
     try {
-      const r = await tradeApi.place(review.req);
-      setMsg({ kind: 'ok', text: `Order sent to ${brokerName(r.broker)}. Order number ${r.orderId}. Check the list below for its status.` });
-      toast('Live order sent', `${review.req.side} ${what(review.req.qty)} ${tick(review.req.sym)} @ ₹${inr(review.req.price)} · #${r.orderId}`, 'info', 8000);
-      setReview(null);
+      if (!st?.armed) await tradeApi.arm(true, true);
+      const r = await tradeApi.place(order);
+      setMsg({ kind: 'ok', text: `Order sent to ${brokerName(r.broker)}. Order number ${r.orderId}. Check Orders for status.` });
+      toast('Live order sent', `${order.side} ${what(order.qty)} ${tick(order.sym)} @ ₹${inr(order.price)} · #${r.orderId}`, 'info', 8000);
       void refreshLiveLists();
     } catch (e) {
       setMsg({ kind: 'bad', text: errText(e) });
-      setReview(null);
     } finally {
       setSending(false);
       void refreshTradeStatus();
@@ -700,14 +583,14 @@ export function Ticket({ sym, mode, side0 }: { sym: SymbolInfo | null | undefine
         </div>
       ) : null}
       {isOption && mode === 'live' && side === 'SELL' ? (
-        <div class="trade-warn" data-testid="trade-short-warn">
-          <TriangleAlert size={15} />
-          <span>Selling an option you do not already hold opens a <b>short position</b>: your loss can be far larger than the premium you receive. Your broker’s margin rules decide whether it is accepted.</span>
+        <div class="trade-warn compact" data-testid="trade-short-warn">
+          <TriangleAlert size={14} />
+          <span><b>Short option:</b> loss can exceed premium; broker margin rules apply.</span>
         </div>
       ) : null}
       {mode === 'live' ? (
         <div class="muted small" data-testid="trade-live-types">
-          Live orders are limit orders only, valid for the day. Market and stop-loss orders are available in Paper mode.
+          Limit orders only (day). Market &amp; SL orders are available in Paper mode.
         </div>
       ) : null}
 
@@ -715,37 +598,31 @@ export function Ticket({ sym, mode, side0 }: { sym: SymbolInfo | null | undefine
         <button class={`btn trade-go ${side === 'BUY' ? 'buy' : 'sell'}`} data-testid="trade-submit" disabled={!paperReq || !tickable} onClick={placePaper}>
           {side === 'BUY' ? 'Buy' : 'Sell'} (paper)
         </button>
-      ) : review ? (
-        <div class="trade-review" data-testid="trade-review">
-          <b>Check this before it goes to your broker</b>
-          <div>
-            {review.req.side} {isOption ? what(review.req.qty) : review.req.qty} × {tick(review.req.sym)} at ₹{inr(review.req.price)} limit · {isOption ? (review.req.product === 'DELIVERY' ? 'NRML' : 'MIS') : review.req.product === 'DELIVERY' ? 'Delivery' : 'Intraday'}
-          </div>
-          <div class="muted small">
-            About ₹{inr(review.req.qty * review.req.price, 0)} · from {tradeStatus.value?.proxy?.ip ?? 'this server’s IP'} · real money
-          </div>
-          <div class="trade-row">
-            <button class="btn danger" data-testid="trade-send" disabled={sending} onClick={() => void send()}>
-              {sending ? 'Sending…' : 'Send real order'}
-            </button>
-            <button class="btn" disabled={sending} onClick={() => setReview(null)}>
-              Back
-            </button>
-          </div>
-        </div>
       ) : (
-        <div class="trade-row wrap">
-          <button class="btn" data-testid="trade-check" disabled={!order || !tickable || checking || !st?.enabled || !st?.supported} onClick={() => void doCheck()} title="Runs every safety check and shows the exact request. Sends nothing.">
-            {checking ? 'Checking…' : 'Check order (no send)'}
+        <>
+          <button
+            class={`btn trade-go ${side === 'BUY' ? 'buy' : 'sell'}`}
+            data-testid="trade-place-live"
+            disabled={!order || !tickable || sending || !!hardBlocker}
+            onClick={() => void sendDirect()}
+          >
+            {sending ? 'Placing order…' : `Place ${side === 'BUY' ? 'Buy' : 'Sell'} order`}
           </button>
-          <button class="btn danger" data-testid="trade-review-btn" disabled={!order || !tickable || !!blocker} onClick={() => order && setReview({ req: order })}>
-            Review & send…
-          </button>
-        </div>
+          <div class="trade-row wrap">
+            <button class="btn sm" data-testid="trade-check" disabled={!order || !tickable || checking || !st?.enabled || !st?.supported} onClick={() => void doCheck()} title="Runs safety checks and shows the exact request without sending.">
+              {checking ? 'Checking…' : 'Check order'}
+            </button>
+            {hardBlocker ? (
+              <button type="button" class="btn sm" data-testid="blocker-switch-paper" onClick={() => setDailyTradeMode('paper')}>
+                Switch to Paper
+              </button>
+            ) : null}
+          </div>
+        </>
       )}
-      {mode === 'live' && blocker ? (
-        <div class="muted small" data-testid="trade-blocker">
-          {blocker}
+      {mode === 'live' && hardBlocker ? (
+        <div class="trade-blocker-row" data-testid="trade-blocker">
+          <span class="muted small">{hardBlocker}</span>
         </div>
       ) : null}
       {check ? <CheckCard c={check} /> : null}

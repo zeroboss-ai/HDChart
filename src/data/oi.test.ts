@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FnoOi, OiRow } from '../../shared/protocol';
-import { barMax, barShare, buildup, byStrike, clockLabel, fmtOi, inUnit, maxPain, niceTicks, oiChange, pcr, peakStrike, totals, windowAround } from './oi';
+import { barMax, barShare, buildup, byStrike, clockLabel, daysToExpiry, filterStrikeRange, fmtOi, inUnit, maxPain, nearestStrike, niceTicks, oiChange, pcr, peakStrike, totals, windowAround } from './oi';
 
 const rows: OiRow[] = [
   { strike: 100, ce: { oi: 100, prev: 80 }, pe: { oi: 900, prev: 1000 } },
@@ -173,5 +173,32 @@ describe('niceTicks', () => {
       expect(t[t.length - 1], String(m)).toBeGreaterThanOrEqual(m);
       for (let i = 1; i < t.length; i++) expect(t[i]).toBeGreaterThan(t[i - 1]);
     }
+  });
+});
+
+describe('nearestStrike', () => {
+  it('picks the strike closest to spot, keeps the lower on a tie, falls back to the middle without spot', () => {
+    expect(nearestStrike(rows, 118)).toBe(120);
+    expect(nearestStrike(rows, 115)).toBe(110);
+    expect(nearestStrike(rows, 90)).toBe(100);
+    expect(nearestStrike(rows, 200)).toBe(130);
+    expect(nearestStrike(rows, undefined)).toBe(120);
+    expect(nearestStrike(rows, 0)).toBe(120);
+    expect(nearestStrike([], 110)).toBeUndefined();
+  });
+});
+
+describe('filterStrikeRange and daysToExpiry', () => {
+  it('filters inclusively by min and max strike bounds', () => {
+    expect(filterStrikeRange(rows, null, null).map((r) => r.strike)).toEqual([100, 110, 120, 130]);
+    expect(filterStrikeRange(rows, 110, 120).map((r) => r.strike)).toEqual([110, 120]);
+    expect(filterStrikeRange(rows, 120, null).map((r) => r.strike)).toEqual([120, 130]);
+    expect(filterStrikeRange(rows, null, 110).map((r) => r.strike)).toEqual([100, 110]);
+  });
+  it('counts IST days remaining until expiry', () => {
+    expect(daysToExpiry('2026-12-22', Date.UTC(2026, 11, 21, 5, 30))).toBe(1);
+    expect(daysToExpiry('2026-12-21', Date.UTC(2026, 11, 21, 5, 30))).toBe(0);
+    expect(daysToExpiry('2026-12-20', Date.UTC(2026, 11, 21, 5, 30))).toBe(0);
+    expect(daysToExpiry('bad')).toBeUndefined();
   });
 });

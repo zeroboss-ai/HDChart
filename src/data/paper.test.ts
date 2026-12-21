@@ -411,3 +411,46 @@ describe('options', () => {
     expect(again.marginUsed()).toBeCloseTo(margin1, 6);
   });
 });
+
+describe("snapshot and restore (the Trader page's Undo)", () => {
+  const CE = 'NFO:NIFTY30DEC2524000CE';
+  const opt = (o: Partial<PaperRequest> = {}): PaperRequest => ({ sym: CE, side: 'SELL', qty: 150, price: 0, product: 'INTRADAY', type: 'MARKET', lot: 75, mpx: 24000, ...o });
+
+  it('puts cash, positions, orders and realized profit back exactly as they were', () => {
+    const { book } = mk();
+    book.place(opt(), 100);
+    const snap = book.snapshot();
+    const cashBefore = book.state.cash;
+    book.place(opt({ side: 'BUY' }), 80); // buy it all back at a profit
+    expect(book.state.positions).toHaveLength(0);
+    expect(book.state.realized).toBe(3000);
+    book.restore(snap);
+    expect(book.state.cash).toBe(cashBefore);
+    expect(book.state.realized).toBe(0);
+    expect(book.position(CE)).toMatchObject({ qty: -150, avg: 100, lot: 75, mpx: 24000 });
+    expect(book.marginUsed()).toBeCloseTo(150 * 24000 * 0.12, 6);
+  });
+
+  it('a snapshot is a copy: later trades do not change it, and restoring does not link the book to it', () => {
+    const { book } = mk();
+    book.place(opt(), 100);
+    const snap = book.snapshot();
+    book.place(opt({ side: 'BUY', qty: 75 }), 90);
+    expect(snap.positions[0].qty).toBe(-150);
+    book.restore(snap);
+    book.place(opt({ side: 'BUY', qty: 75 }), 90);
+    expect(snap.positions[0].qty).toBe(-150);
+  });
+
+  it('is saved and announced like any change', () => {
+    const { book, storage } = mk();
+    book.place(opt(), 100);
+    const snap = book.snapshot();
+    book.place(opt({ side: 'BUY' }), 80);
+    let calls = 0;
+    book.onChange(() => calls++);
+    book.restore(snap);
+    expect(calls).toBe(1);
+    expect(new PaperBook(storage).position(CE)).toMatchObject({ qty: -150 });
+  });
+});

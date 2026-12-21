@@ -124,6 +124,9 @@ const LS_MAP: Record<string, LineStyle> = { solid: LineStyle.Solid, dashed: Line
 export class ChartController {
   readonly legend = signal<LegendState>(EMPTY_LEGEND);
   readonly loading = signal(true);
+  /** false once the price scale was moved by hand (dragged up / down, or stretched on the axis): the "Auto" button shows and puts it back */
+  readonly autoScale = signal(true);
+  private panStop: (() => void) | null = null;
   readonly error = signal<string | null>(null);
   readonly integrity = signal<string | null>(null);
   readonly replayInfo = signal({ active: false, playing: false, speed: 1, index: 0, total: 0, picking: false });
@@ -206,6 +209,7 @@ export class ChartController {
     this.chart.subscribeClick((p) => this.onClick(p));
     this.chart.timeScale().subscribeVisibleLogicalRangeChange((r) => this.onRangeChange(r));
     host.addEventListener('pointerdown', () => this.o.onFocus?.(), { passive: true });
+    this.bindVerticalPan(host);
     this.cdTimer = setInterval(() => this.tickCountdown(), 1000);
 
     this.disposers.push(onCustomIndicatorsChange(() => this.onCustomChanged()));
@@ -294,6 +298,7 @@ export class ChartController {
     if (this.destroyed) return;
     const same = this.sym?.id === sym.id && this.interval === interval;
     if (same && this.managed) return;
+    if (!same) this.resetAutoScale(); // another symbol or timeframe: its prices are somewhere else
     if (this.replay.active) this.replay.stop();
     this.releaseManaged();
     if (this.flow && this.flow.symbolId !== sym.id) this.destroyFlow();
@@ -1133,12 +1138,106 @@ export class ChartController {
   }
 
   scrollToLatest(): void {
+    this.resetAutoScale(); // a price scale moved by hand could leave the latest bars out of sight
     this.chart.timeScale().scrollToRealTime();
   }
 
   fit(): void {
+    this.resetAutoScale();
     const n = this.view.length;
     if (n) this.chart.timeScale().setVisibleLogicalRange({ from: 0, to: n - 1 + 5 });
+  }
+
+  // ------------------------------------------------------------------ moving the price scale by hand
+
+  /** read whether the price scale still fits itself to the bars (the library has no event for the axis drag that turns it off) */
+  syncAutoScale(): void {
+    if (this.destroyed) return;
+    const on = this.chart.priceScale('right').options().autoScale !== false;
+    if (this.autoScale.value !== on) this.autoScale.value = on;
+  }
+
+  /** the "Auto" button, a double tap on the price axis, a new symbol: the price scale fits the bars again */
+  resetAutoScale(): void {
+    if (this.destroyed) return;
+    this.chart.priceScale('right').setAutoScale(true);
+    this.syncAutoScale();
+  }
+
+  /**
+   * Drag up / down inside the chart to move the price range, like TradingView (a finger on a phone, the mouse on a computer). The library
+   * only moves the price once auto-scale is off, and the only thing that turned it off was dragging the price axis, which STRETCHES the
+   * scale. So the first mostly-vertical drag here switches auto-scale off and moves the range itself; the next drags are the library's own.
+   * Left alone: the price axis (stretches, as before), the time axis, indicator panes, log / percent scales, and any drag another tool
+   * claimed (drawing, an order line): those turn the chart's own scrolling off, which this respects.
+   */
+  private bindVerticalPan(host: HTMLElement): void {
+    type Drag = { id: number; touch: boolean; x: number; y: number; on: boolean; from: number; to: number; perPx: number };
+    let g: Drag | null = null;
+    const onMove = (e: PointerEvent): void => {
+      if (!g || e.pointerId !== g.id || this.destroyed) return;
+      const dy = e.clientY - g.y;
+      if (!g.on) {
+        const dx = e.clientX - g.x;
+        if (Math.abs(dy) < 6 || Math.abs(dy) < Math.abs(dx) * 0.6) return; // not a vertical drag (yet)
+        const ps = this.chart.priceScale('right');
+        const hs = this.chart.options().handleScroll as { pressedMouseMove?: boolean; vertTouchDrag?: boolean };
+        const allowed = g.touch ? hs.vertTouchDrag !== false : hs.pressedMouseMove !== false;
+        const r = ps.getVisibleRange();
+        const y1 = r ? this.priceToY(r.from) : null;
+        const y2 = r ? this.priceToY(r.to) : null;
+        if (!allowed || !r || y1 === null || y2 === null || ps.options().mode !== PriceScaleMode.Normal || ps.options().autoScale === false || Math.abs(y1 - y2) < 1) {
+          end(); // not ours: the library handles it (or nothing should move)
+          return;
+        }
+        g.on = true;
+        g.from = r.from;
+        g.to = r.to;
+        g.perPx = (r.to - r.from) / Math.abs(y1 - y2); // price per pixel
+        ps.setAutoScale(false);
+      }
+      // dragging up moves the picture up, so lower prices come into view
+      const shift = dy * g.perPx;
+      this.chart.priceScale('right').setVisibleRange({ from: g.from + shift, to: g.to + shift });
+      e.preventDefault();
+    };
+    const end = (): void => {
+      g = null;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      this.syncAutoScale();
+    };
+    host.addEventListener('pointerdown', (e: PointerEvent) => {
+      if (g) {
+        end(); // a second finger (pinch): not a pan
+        return;
+      }
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      const rect = host.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      let paneH = rect.height - this.chart.timeScale().height();
+      try {
+        paneH = this.chart.panes()[0]?.getHeight() ?? paneH;
+      } catch {
+        /* older layout: the estimate above is fine */
+      }
+      if (x > rect.width - this.chart.priceScale('right').width() || y > paneH) {
+        window.setTimeout(() => this.syncAutoScale(), 250); // the axes: the library stretches the scale there, then auto-scale is off
+        return;
+      }
+      g = { id: e.pointerId, touch: e.pointerType !== 'mouse', x: e.clientX, y: e.clientY, on: false, from: 0, to: 0, perPx: 0 };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', end);
+      window.addEventListener('pointercancel', end);
+    });
+    // the axis drag, a double tap / double click on the axis (the library's own reset), the wheel: look again afterwards
+    const look = (): void => void window.setTimeout(() => this.syncAutoScale(), 250);
+    host.addEventListener('pointerup', look);
+    host.addEventListener('dblclick', look);
+    host.addEventListener('touchend', look, { passive: true });
+    this.panStop = end;
   }
 
   // ------------------------------------------------------------------ replay
@@ -1262,6 +1361,7 @@ export class ChartController {
   }
 
   destroy(): void {
+    this.panStop?.();
     this.destroyed = true;
     if (this.customTimer) clearTimeout(this.customTimer);
     clearInterval(this.cdTimer);

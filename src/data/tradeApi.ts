@@ -1,7 +1,7 @@
 // The browser side of "place orders through my own broker": thin wrappers over the hub's /api/in/trade/* routes, and a small store for
 // the static-IP proxy address (kept on this device only, never in the page's code, never in a URL).
 
-import type { BrokerOrder, BrokerPosition, EgressResult, OrderRequest, TradeCheckResult, TradePlaced, TradeStatus } from '../../shared/protocol';
+import type { BrokerOrder, BrokerPosition, DefaultIpInfo, EgressResult, OrderRequest, TradeCheckResult, TradePlaced, TradeStatus } from '../../shared/protocol';
 import { MemoryStorage, defaultStorage, type StorageLike } from '../ai/store';
 
 /** how the wrappers reach the hub (the India client's `json`, which carries the cookie and the hub's base address) */
@@ -17,6 +17,8 @@ export class TradeApi {
   setProxy = (url: string): Promise<TradeStatus> => this.t.json<TradeStatus>('/api/in/trade/proxy', post({ url }));
   clearProxy = (): Promise<TradeStatus> => this.t.json<TradeStatus>('/api/in/trade/proxy/clear', post());
   checkIp = (): Promise<EgressResult> => this.t.json<EgressResult>('/api/in/trade/ip-check', post());
+  /** the IP the internet sees for the hub when no proxy is used (needs a broker sign-in, not trading switched on) */
+  defaultIp = (): Promise<DefaultIpInfo> => this.t.json<DefaultIpInfo>('/api/in/trade/default-ip');
   arm = (armed: boolean, confirm: boolean): Promise<TradeStatus> => this.t.json<TradeStatus>('/api/in/trade/arm', post({ armed, confirm }));
   check = (order: OrderRequest): Promise<TradeCheckResult> => this.t.json<TradeCheckResult>('/api/in/trade/check', post({ order }));
   place = (order: OrderRequest): Promise<TradePlaced> => this.t.json<TradePlaced>('/api/in/trade/order', post({ order }));

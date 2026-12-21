@@ -7,7 +7,7 @@
 //
 // Nothing here knows a broker's API: that is the adapter's `TradeBackend`.
 
-import type { BrokerOrder, BrokerPosition, EgressResult, OrderRequest, TradeCheckResult, TradePlaced, TradeStatus } from '../../shared/protocol';
+import type { BrokerOrder, BrokerPosition, DefaultIpInfo, EgressResult, OrderRequest, TradeCheckResult, TradePlaced, TradeStatus } from '../../shared/protocol';
 import { BrokerError } from '../brokers/errors';
 import type { HubConfig } from '../config';
 import type { PersonalSession } from '../personal';
@@ -115,6 +115,20 @@ export class TradeService {
     x.net.clearProxy();
     x.armedUntil = undefined;
     return this.status(s);
+  }
+
+  /** the DEFAULT IP — what the internet sees this server as — for the Static IP screen. Needs a broker login, not the trading switch. */
+  async defaultIp(s: PersonalSession): Promise<DefaultIpInfo> {
+    const ip = await this.state(s).net.defaultIp();
+    const allowed = this.t.allowDirect;
+    if (!ip) return { allowed, message: 'Could not find out this server’s public IP just now. Try again in a moment.' };
+    return {
+      ip,
+      allowed,
+      message: allowed
+        ? `Orders sent without a proxy leave from ${ip}. Register exactly this IP with your broker — and only if this server's IP never changes.`
+        : `This server’s IP is ${ip}, but it is not set up to send orders from its own IP (a shared host’s IP is not yours and can change). Use your own static IP.`,
+    };
   }
 
   async checkIp(s: PersonalSession): Promise<EgressResult> {

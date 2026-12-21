@@ -1,5 +1,5 @@
 import { useEffect } from 'preact/hooks';
-import { ArrowLeftRight, BarChart3, CandlestickChart, Gauge, List, Settings } from 'lucide-preact';
+import { BarChart3, CandlestickChart, Gauge, Layers, List, Settings } from 'lucide-preact';
 import { applyAppearance } from '../state/appearance';
 import { display } from '../state/display';
 import { workspace } from '../state/workspace';
@@ -15,6 +15,7 @@ import { Sidebar } from './Sidebar';
 import { SymbolSearch } from './SymbolSearch';
 import { DrawingHint, DrawingToolbar } from './Toolbar';
 import { TopBar } from './TopBar';
+import { OiPage } from './OiPage';
 import { TraderPage } from './trader/TraderPage';
 import { startSmartBack } from './smartBack';
 import { activeController, brokerEpoch, controllers, data, dialog, dismissToast, mobileDraw, openSearch, page, setPage, sideTab, toasts } from './store';
@@ -28,6 +29,19 @@ function Toasts() {
         <div key={t.id} class={`toast ${t.kind}`} onClick={() => dismissToast(t.id)}>
           <b>{t.title}</b>
           {t.body ? <span class="muted">{t.body}</span> : null}
+          {t.action ? (
+            <button
+              class="toast-act"
+              data-testid="toast-action"
+              onClick={(e) => {
+                e.stopPropagation();
+                dismissToast(t.id);
+                t.action?.run();
+              }}
+            >
+              {t.action.label}
+            </button>
+          ) : null}
         </div>
       ))}
     </div>
@@ -101,12 +115,14 @@ export function App() {
   }, []);
 
   return (
-    <div class="shell">
+    <div class={`shell${pg === 'oi' ? ' oi-full' : ''}`}>
       <TopBar />
-      <DrawingToolbar />
+      {pg === 'oi' ? null : <DrawingToolbar />}
       <main class="main">
         {pg === 'trader' ? (
           <TraderPage />
+        ) : pg === 'oi' ? (
+          <OiPage />
         ) : (
           <div class={`grid l-${ws.layout}`}>
             {ws.panels.map((p) => (
@@ -140,8 +156,8 @@ export function App() {
           OI
         </button>
         <button class={tab === 'trade' ? 'on' : ''} data-testid="nav-trade" onClick={() => ((sideTab.value = 'trade'), (mobileDraw.value = false))}>
-          <ArrowLeftRight size={20} />
-          Trade
+          <Layers size={20} />
+          Chain
         </button>
         <button class={tab === 'settings' ? 'on' : ''} onClick={() => ((sideTab.value = 'settings'), (mobileDraw.value = false))}>
           <Settings size={20} />

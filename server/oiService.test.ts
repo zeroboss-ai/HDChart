@@ -151,4 +151,33 @@ describe('OiService', () => {
     expect(r.fut).toBeUndefined();
     expect(r.rows).toHaveLength(5);
   });
+
+  it('tracks an intraday session baseline when a broker omits previous-close OI and resets on a new IST day', async () => {
+    let t = Date.UTC(2026, 11, 21, 5, 30); // 11:00 IST
+    let oiVal = 1000;
+    const src = source(600, (r) => new Map(r.recs.map((x) => [x.id, { oi: oiVal }])));
+    const svc = new OiService(10_000, () => t);
+    const ask = { broker: 'angel' as const, source: src, master, chain, centre: 25000, strikes: 1 };
+
+    // 1st snapshot records the baseline; no fake previous-close change yet
+    const r1 = await svc.get(ask);
+    expect(r1.hasPrev).toBe(false);
+    expect(r1.prevSource).toBeUndefined();
+
+    // 2nd snapshot after TTL computes intraday change against the 11:00 IST baseline
+    t += 15_000;
+    oiVal = 1250;
+    const r2 = await svc.get(ask);
+    expect(r2.hasPrev).toBe(true);
+    expect(r2.prevSource).toBe('session');
+    expect(r2.baselineAt).toBe(Date.UTC(2026, 11, 21, 5, 30));
+    expect(r2.rows[1].ce).toEqual({ oi: 1250, prev: 1000 });
+
+    // Next IST trading day clears yesterday's baseline
+    t = Date.UTC(2026, 11, 22, 4, 0); // 09:30 IST next day
+    oiVal = 2000;
+    const r3 = await svc.get(ask);
+    expect(r3.hasPrev).toBe(false);
+    expect(r3.prevSource).toBeUndefined();
+  });
 });

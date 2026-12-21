@@ -7,6 +7,7 @@ import type { BrokerId, FnoChain, FnoOi, OiLeg, OiRow } from '../shared/protocol
 import type { InstrumentRecord } from './angel/instruments';
 import type { OiSource, SymbolMaster } from './brokers/types';
 import { TtlLru } from './util/lru';
+import { istDay } from './util/time';
 
 /** the broker answered, but with no open interest for any of the contracts asked */
 export class OiEmptyError extends Error {}
@@ -52,12 +53,27 @@ export function strikeWindow(rowCount: number, centre: number, strikes: number, 
 export class OiService {
   private readonly cache: TtlLru<FnoOi>;
   private readonly flight = new Map<string, Promise<FnoOi>>();
+  /** per-IST-day opening/first-seen OI per contract for brokers (like Angel One) that omit previous-close OI */
+  private readonly baselines = new Map<string, { day: number; at: number; oi: Map<string, number> }>();
 
   constructor(
     private readonly ttlMs: number,
     private readonly now: () => number = Date.now,
   ) {
     this.cache = new TtlLru<FnoOi>(200, now);
+  }
+
+  private baselineFor(key: string, nowMs: number): { day: number; at: number; oi: Map<string, number> } {
+    const day = istDay(Math.floor(nowMs / 1000));
+    const cur = this.baselines.get(key);
+    if (cur && cur.day === day) return cur;
+    if (!cur && this.baselines.size >= 200) {
+      const oldest = this.baselines.keys().next().value;
+      if (oldest !== undefined) this.baselines.delete(oldest);
+    }
+    const fresh = { day, at: nowMs, oi: new Map<string, number>() };
+    this.baselines.set(key, fresh);
+    return fresh;
   }
 
   async get(ask: OiAsk): Promise<FnoOi> {
@@ -96,11 +112,14 @@ export class OiService {
     const got = await ask.source.read({ underlying: chain.underlying, expiry: chain.expiry, ...(spot ? { spot } : {}), recs });
     if (got.size === 0) throw new OiEmptyError('The broker answered, but sent no open interest for these contracts.');
 
+    const nowMs = this.now();
     const out: OiRow[] = [];
-    let hasPrev = false;
+    let brokerPrev = false;
     const take = (id: string | undefined): OiLeg | undefined => {
-      const leg = id ? got.get(id) : undefined;
-      if (leg?.prev !== undefined) hasPrev = true;
+      if (!id) return undefined;
+      const leg = got.get(id);
+      if (!leg) return undefined;
+      if (leg.prev !== undefined) brokerPrev = true;
       return leg;
     };
     const fut = take(chain.fut?.id);
@@ -109,15 +128,46 @@ export class OiService {
       const pe = take(rows[i].pe?.id);
       if (ce || pe) out.push({ strike: rows[i].strike, ...(ce ? { ce } : {}), ...(pe ? { pe } : {}) });
     }
+    // Only record/use the hub's intraday session baseline when NO real broker previous-close OI arrived yet
+    // (never mix a 3-minute session delta with yesterday's real close OI in the same chart).
+    let sessionPrev = false;
+    const baseKey = `${ask.broker}|${chain.underlying}|${chain.expiry}`;
+    const base = brokerPrev ? undefined : this.baselineFor(baseKey, nowMs);
+    if (base) {
+      for (const r of out) {
+        if (r.ce) {
+          const seen = base.oi.get(`ce:${r.strike}`);
+          if (seen !== undefined) {
+            r.ce = { ...r.ce, prev: seen };
+            sessionPrev = true;
+          } else {
+            base.oi.set(`ce:${r.strike}`, r.ce.oi);
+          }
+        }
+        if (r.pe) {
+          const seen = base.oi.get(`pe:${r.strike}`);
+          if (seen !== undefined) {
+            r.pe = { ...r.pe, prev: seen };
+            sessionPrev = true;
+          } else {
+            base.oi.set(`pe:${r.strike}`, r.pe.oi);
+          }
+        }
+      }
+    }
+    const hasPrev = brokerPrev || sessionPrev;
+    const prevSource: 'broker' | 'session' | undefined = brokerPrev ? 'broker' : sessionPrev ? 'session' : undefined;
     const res: FnoOi = {
       underlying: chain.underlying,
       expiry: chain.expiry,
       broker: ask.broker,
-      at: this.now(),
+      at: nowMs,
       ...(fut ? { fut } : {}),
       rows: out,
       ...(win.from > 0 || win.to < rows.length - 1 ? { partial: true } : {}),
       hasPrev,
+      ...(prevSource ? { prevSource } : {}),
+      ...(prevSource === 'session' && base ? { baselineAt: base.at } : {}),
     };
     this.cache.set(key, res, this.ttlMs);
     return res;

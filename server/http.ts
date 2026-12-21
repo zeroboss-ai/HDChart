@@ -277,6 +277,10 @@ export function createApp(hub: Hub): express.Express {
     noStore(res);
     res.json(hub.trade.clearProxy(personalOf(req)));
   });
+  api.get('/trade/default-ip', async (req, res) => {
+    noStore(res);
+    res.json(await hub.trade.defaultIp(personalOf(req)));
+  });
   api.post('/trade/ip-check', json, async (req, res) => {
     noStore(res);
     res.json(await hub.trade.checkIp(personalOf(req)));

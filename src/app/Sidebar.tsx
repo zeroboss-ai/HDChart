@@ -1,18 +1,21 @@
 // Right sidebar: watchlist (live prices), alerts, settings.
 
+import { useEffect } from 'preact/hooks';
 import { display, setDisplay, TEXT_SIZES, type Contrast, type NumberFont } from '../state/display';
-import { ArrowLeftRight, BarChart3, Bell, BellOff, Download, Eye, Pause, Play, Plus, Trash2, X, Info, Moon, Sun, Settings, List } from 'lucide-preact';
+import { BarChart3, Bell, BellOff, Download, Eye, Layers, Pause, Play, Plus, Trash2, X, Info, Moon, Sun, Settings, List } from 'lucide-preact';
 import { getBuiltin } from '../indicators/registry';
 import type { Alert } from '../engine/alerts';
 import { defaultWorkspace, mutate, patchWorkspace, updatePanel, workspace, type SyncState } from '../state/workspace';
 import { alertList, engine, firedLog } from './alertsRuntime';
 import { OiTab } from './OiTab';
 import { canInstall, isIosSafari, isStandalone, promptInstall } from './pwa';
-import { alertDraft, data, dialog, sideTab, type SideTab, useProviderStatus } from './store';
+import { alertDraft, data, dialog, page, setPage, sideTab, type SideTab, useProviderStatus } from './store';
+import { isPhone } from './phone';
 import { FeedBadge } from './ui';
 import { COLOR_SCHEMES, GRID_MODES, HEX_RE, schemeOf, type Appearance } from '../state/appearance';
 import { Watchlist } from './Watchlist';
-import { TradePanel } from './Trade.tsx';
+import { OptionChainTab } from './OptionChain';
+import { istTodayKey, refreshTradeStatus, setDailyTradeMode, tradeMode, tradeStatus } from './trade';
 
 // ------------------------------------------------------------------ alerts
 
@@ -211,9 +214,44 @@ function DisplayFields() {
 function SettingsPanel() {
   const ws = workspace.value;
   const india = useProviderStatus(data.india);
+  const mode = tradeMode.value;
+  const st = tradeStatus.value;
   const toggle = (k: keyof SyncState) => patchWorkspace({ sync: { ...ws.sync, [k]: !ws.sync[k] } });
+  useEffect(() => {
+    void refreshTradeStatus();
+  }, []);
   return (
     <div style="padding:12px;display:flex;flex-direction:column;gap:16px">
+      <div class="field" data-testid="settings-trade-mode">
+        <label>Trading mode (set once per day)</label>
+        <div class="trade-modes" role="group" aria-label="Trading mode">
+          <button
+            type="button"
+            class={mode === 'paper' ? 'on' : ''}
+            data-testid="settings-mode-paper"
+            aria-pressed={mode === 'paper'}
+            onClick={() => setDailyTradeMode('paper')}
+          >
+            Paper
+          </button>
+          <button
+            type="button"
+            class={`${mode === 'live' ? 'on ' : ''}live`}
+            data-testid="settings-mode-live"
+            aria-pressed={mode === 'live'}
+            onClick={() => setDailyTradeMode('live')}
+          >
+            Live
+          </button>
+        </div>
+        <span class="muted" style="font-size:calc(12px * var(--ts, 1))">
+          {mode === 'live'
+            ? st && !st.enabled
+              ? `Live selected for ${istTodayKey()}, but placing real orders is switched off on this server. Paper trading still works.`
+              : `Live mode selected for today (${istTodayKey()}). Real orders placed from Option Chain go to your broker. Automatically resets to Paper tomorrow.`
+            : 'Paper mode active — virtual balance, no real money used. Choose Live here once a day when ready.'}
+        </span>
+      </div>
       <div class="field">
         <label>Theme</label>
         <div class="seg">
@@ -320,14 +358,27 @@ export function Sidebar() {
     { id: 'watch', label: 'Watch', icon: <List size={15} /> },
     { id: 'oi', label: 'OI', icon: <BarChart3 size={15} /> },
     { id: 'alerts', label: 'Alerts', icon: <Bell size={15} /> },
-    { id: 'trade', label: 'Trade', icon: <ArrowLeftRight size={15} /> },
+    { id: 'trade', label: 'Chain', icon: <Layers size={15} /> },
     { id: 'settings', label: 'Settings', icon: <Settings size={15} /> },
   ];
   return (
     <aside class={`side${tab ? '' : ' closed'}`} aria-label="Side panel">
       <div class="tabs" role="tablist">
         {T.map((t) => (
-          <button key={t.id} class={tab === t.id ? 'on' : ''} role="tab" aria-selected={tab === t.id} onClick={() => (sideTab.value = t.id)}>
+          <button
+            key={t.id}
+            class={tab === t.id || (t.id === 'oi' && page.value === 'oi' && !isPhone()) ? 'on' : ''}
+            role="tab"
+            aria-selected={tab === t.id || (t.id === 'oi' && page.value === 'oi' && !isPhone())}
+            onClick={() => {
+              if (t.id === 'oi' && !isPhone()) {
+                setPage('oi');
+                sideTab.value = null;
+              } else {
+                sideTab.value = t.id;
+              }
+            }}
+          >
             {t.icon} {t.label}
           </button>
         ))}
@@ -335,7 +386,7 @@ export function Sidebar() {
           <X size={15} />
         </button>
       </div>
-      <div class="side-body">{tab === 'watch' ? <Watchlist /> : tab === 'oi' ? <OiTab /> : tab === 'alerts' ? <AlertsPanel /> : tab === 'trade' ? <TradePanel /> : tab === 'settings' ? <SettingsPanel /> : null}</div>
+      <div class="side-body">{tab === 'watch' ? <Watchlist /> : tab === 'oi' ? <OiTab /> : tab === 'alerts' ? <AlertsPanel /> : tab === 'trade' ? <OptionChainTab /> : tab === 'settings' ? <SettingsPanel /> : null}</div>
       <span style="display:none">
         <Eye size={1} />
       </span>
