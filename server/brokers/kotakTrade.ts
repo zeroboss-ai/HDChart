@@ -105,7 +105,18 @@ export function kotakTrade(o: KotakTradeOptions): TradeBackend {
         const net = buy - sell;
         const amt = net >= 0 ? numOf(x.buyAmt) + numOf(x.cfBuyAmt) : numOf(x.sellAmt) + numOf(x.cfSellAmt);
         const denom = net >= 0 ? buy : sell;
-        return { ticker: strOf(pick(x, 'trdSym', 'tradingSymbol')), qty: net, avgPrice: denom > 0 ? amt / denom : 0, ...(strOf(x.prod) ? { product: strOf(x.prod) } : {}) };
+        const avgPrice = denom > 0 ? amt / denom : 0;
+        const ltp = numOf(pick(x, 'ltp', 'lstTrdPrc', 'lp', 'mktPrc'));
+        const rawPnl = pick(x, 'pnl', 'urmtom', 'rpnl', 'realisedPnl', 'unrealisedPnl');
+        const pnl = rawPnl !== undefined ? numOf(rawPnl) : ltp > 0 && net !== 0 ? (ltp - avgPrice) * net : undefined;
+        return {
+          ticker: strOf(pick(x, 'trdSym', 'tradingSymbol')),
+          qty: net,
+          avgPrice,
+          ...(ltp > 0 ? { ltp } : {}),
+          ...(pnl !== undefined && Number.isFinite(pnl) ? { pnl } : {}),
+          ...(strOf(x.prod) ? { product: strOf(x.prod) } : {}),
+        };
       });
     },
   };

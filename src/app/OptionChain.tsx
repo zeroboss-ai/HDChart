@@ -781,10 +781,10 @@ function Chain({ underlying, onBack, onOpenOrders, embedded = false }: { underly
               Chain
             </button>
             <button role="tab" aria-selected={view === 'oi'} class={view === 'oi' ? 'on' : ''} data-testid="oc-view-oi" onClick={() => setView('oi')}>
-              OI chart
+              {embedded ? 'OI' : 'OI chart'}
             </button>
           </div>
-          {oi ? (
+          {oi && (!embedded || view === 'oi') ? (
             <div class="seg" role="group" aria-label="Open interest unit">
               <button class={unit === 'qty' ? 'on' : ''} aria-pressed={unit === 'qty'} data-testid="oi-unit-qty" onClick={() => setUnit('qty')} title="Open interest in shares (lots × lot size)">
                 Qty
@@ -806,20 +806,22 @@ function Chain({ underlying, onBack, onOpenOrders, embedded = false }: { underly
               </button>
             </>
           ) : null}
-          {oi ? (
-            <span class="upd" data-testid="oi-updated" title="Open interest is a snapshot from your broker; it refreshes about every 20 seconds">
-              OI <span class="oc-asof">as of </span>
-              {clockLabel(oi.at)}
-              {oi.partial ? <span class="oc-part">{` · ${oi.rows.length} strikes near the money`}</span> : null}
-            </span>
-          ) : !oiProblem ? (
-            <span class="upd" data-testid="oi-loading">
-              <span class="spinner" style="width:11px;height:11px;vertical-align:-1px" /> loading open interest…
-            </span>
+          {!embedded ? (
+            oi ? (
+              <span class="upd" data-testid="oi-updated" title="Open interest is a snapshot from your broker; it refreshes about every 20 seconds">
+                OI <span class="oc-asof">as of </span>
+                {clockLabel(oi.at)}
+                {oi.partial ? <span class="oc-part">{` · ${oi.rows.length} strikes near the money`}</span> : null}
+              </span>
+            ) : !oiProblem ? (
+              <span class="upd" data-testid="oi-loading">
+                <span class="spinner" style="width:11px;height:11px;vertical-align:-1px" /> loading open interest…
+              </span>
+            ) : null
           ) : null}
         </div>
       ) : null}
-      {oi ? <OiSummary oi={oi} unit={unit} lot={lot} futLtp={futPx?.ltp} futPc={futPx?.pc} /> : null}
+      {oi && !embedded ? <OiSummary oi={oi} unit={unit} lot={lot} futLtp={futPx?.ltp} futPc={futPx?.pc} /> : null}
       {oiProblem && !oi ? (
         <div class="oc-oi-note" data-testid="oi-problem" data-code={oiProblem.code}>
           Open interest: {oiProblem.message}{' '}

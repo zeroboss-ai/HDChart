@@ -2,7 +2,7 @@
 
 import { useEffect } from 'preact/hooks';
 import { display, setDisplay, TEXT_SIZES, type Contrast, type NumberFont } from '../state/display';
-import { BarChart3, Bell, BellOff, Download, Eye, Layers, Pause, Play, Plus, Trash2, X, Info, Moon, Sun, Settings, List } from 'lucide-preact';
+import { Activity, BarChart3, BellOff, Download, Eye, Layers, Pause, Play, Plus, Trash2, X, Info, Moon, Sun, Settings, List } from 'lucide-preact';
 import { getBuiltin } from '../indicators/registry';
 import type { Alert } from '../engine/alerts';
 import { defaultWorkspace, mutate, patchWorkspace, updatePanel, workspace, type SyncState } from '../state/workspace';
@@ -15,6 +15,7 @@ import { FeedBadge } from './ui';
 import { COLOR_SCHEMES, GRID_MODES, HEX_RE, schemeOf, type Appearance } from '../state/appearance';
 import { Watchlist } from './Watchlist';
 import { OptionChainTab } from './OptionChain';
+import { SidebarPositions } from './LivePositions';
 import { istTodayKey, refreshTradeStatus, setDailyTradeMode, tradeMode, tradeStatus } from './trade';
 
 // ------------------------------------------------------------------ alerts
@@ -357,7 +358,7 @@ export function Sidebar() {
   const T: { id: SideTab; label: string; icon: preact.JSX.Element }[] = [
     { id: 'watch', label: 'Watch', icon: <List size={15} /> },
     { id: 'oi', label: 'OI', icon: <BarChart3 size={15} /> },
-    { id: 'alerts', label: 'Alerts', icon: <Bell size={15} /> },
+    { id: 'positions', label: 'Positions', icon: <Activity size={15} /> },
     { id: 'trade', label: 'Chain', icon: <Layers size={15} /> },
     { id: 'settings', label: 'Settings', icon: <Settings size={15} /> },
   ];
@@ -386,7 +387,7 @@ export function Sidebar() {
           <X size={15} />
         </button>
       </div>
-      <div class="side-body">{tab === 'watch' ? <Watchlist /> : tab === 'oi' ? <OiTab /> : tab === 'alerts' ? <AlertsPanel /> : tab === 'trade' ? <OptionChainTab /> : tab === 'settings' ? <SettingsPanel /> : null}</div>
+      <div class="side-body">{tab === 'watch' ? <Watchlist /> : tab === 'oi' ? <OiTab /> : tab === 'positions' ? <SidebarPositions /> : tab === 'alerts' ? <AlertsPanel /> : tab === 'trade' ? <OptionChainTab /> : tab === 'settings' ? <SettingsPanel /> : null}</div>
       <span style="display:none">
         <Eye size={1} />
       </span>

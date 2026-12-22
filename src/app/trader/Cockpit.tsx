@@ -11,7 +11,8 @@ import { expiryShort, strikeLabel } from '../../data/fno';
 import { SCOPES, halfLots, rollOptions, summarize, legsOf, type Leg, type RollOption, type Scope } from '../../trader/cockpit';
 import { parseAmount, ruleHit, type Rule } from '../../trader/rules';
 import { Popover, usePopover } from '../ui';
-import { livePositions, paperBook, paperTick, tradeMode } from '../trade';
+import { paperBook, paperTick, tradeMode } from '../trade';
+import { LivePositions } from '../LivePositions';
 import { isPhone } from '../phone';
 import { toast } from '../store';
 import { addLot, exitGroup, exitHalf, exitLeg, exitPicks, groupInfo, lastAction, rollLeg, undoLast, undoable } from './actions';
@@ -420,46 +421,6 @@ function PaperCockpit() {
           {narrow ? foot : null}
         </>
       )}
-    </div>
-  );
-}
-
-// ------------------------------------------------------------------------------------------------ Live: read only
-
-function LivePositions() {
-  const t = useTrader();
-  const live = livePositions.value;
-  const under = t.under;
-  const mine = (live ?? []).filter((p) => p.ticker.toUpperCase().startsWith(under));
-  return (
-    <div class="tw-pos">
-      <div class="tw-note">Live mode · positions at your broker (read only here). Nothing on this screen sends an exit: close them from the Trade tab, one contract at a time.</div>
-      {live === null ? <div class="tw-empty">Open the Trade tab once to load your broker positions.</div> : null}
-      {live && mine.length === 0 ? <div class="tw-empty">No open {under} positions at your broker.</div> : null}
-      {mine.length > 0 ? (
-        <table class="tw-table" data-testid="tm-live-positions">
-          <thead>
-            <tr>
-              <th>Contract</th>
-              <th>Qty</th>
-              <th>Avg</th>
-              <th>LTP</th>
-              <th>P&amp;L</th>
-            </tr>
-          </thead>
-          <tbody>
-            {mine.map((p) => (
-              <tr key={p.ticker}>
-                <td>{p.ticker}</td>
-                <td class="num">{p.qty}</td>
-                <td class="num">{inr2(p.avgPrice)}</td>
-                <td class="num">{p.ltp !== undefined ? inr2(p.ltp) : '–'}</td>
-                <td class={`num ${tone(p.pnl)}`}>{signed(p.pnl)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      ) : null}
     </div>
   );
 }

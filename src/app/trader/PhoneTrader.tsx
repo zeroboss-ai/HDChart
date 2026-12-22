@@ -73,16 +73,18 @@ export function PhoneTrader() {
       <div class="tm-pbody" data-testid="tm-pbody">
         {Body ? <Body /> : <div class="tw-empty">No tabs. Tap ⋯ to add some.</div>}
       </div>
-      <div class="tm-pbar" data-testid="tm-pbar">
-        <span>
-          Open P&amp;L{' '}
-          <b class={`num ${tone(pnl.total)}`} data-testid="tm-pbar-pnl">
-            {pnl.n === 0 ? '–' : signed(pnl.total)}
-          </b>
-        </span>
-        <ModeSeg ids={{ paper: 'tm-pmode-paper', live: 'tm-pmode-live' }} />
-        <ExitAllButton legs={legsOf(paperBook.state.positions, t.under, t.ltp)} testId="tm-pbar-closeall" plain />
-      </div>
+      {tab === 'chain' ? null : (
+        <div class="tm-pbar" data-testid="tm-pbar">
+          <span>
+            Open P&amp;L{' '}
+            <b class={`num ${tone(pnl.total)}`} data-testid="tm-pbar-pnl">
+              {pnl.n === 0 ? '–' : signed(pnl.total)}
+            </b>
+          </span>
+          <ModeSeg ids={{ paper: 'tm-pmode-paper', live: 'tm-pmode-live' }} />
+          <ExitAllButton legs={legsOf(paperBook.state.positions, t.under, t.ltp)} testId="tm-pbar-closeall" plain />
+        </div>
+      )}
     </div>
   );
 }

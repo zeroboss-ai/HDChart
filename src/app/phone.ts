@@ -17,7 +17,7 @@ export function restoredDepth(): number {
   return typeof z === 'number' && z > 0 && Number.isFinite(z) ? Math.floor(z) : 0;
 }
 
-export type NavTab = 'watch' | 'oi' | 'alerts' | 'trade' | 'settings';
+export type NavTab = 'watch' | 'oi' | 'positions' | 'alerts' | 'trade' | 'settings';
 export interface NavState {
   /** which side panel is open (null = none, i.e. the chart is showing) */
   tab: NavTab | null;

@@ -13,7 +13,7 @@ export const data = createAppData();
 
 // ---------------------------------------------------------------- UI signals
 
-export type SideTab = 'watch' | 'oi' | 'alerts' | 'trade' | 'settings';
+export type SideTab = 'watch' | 'oi' | 'positions' | 'alerts' | 'trade' | 'settings';
 // The WATCHLIST is the landing page on every screen size (on a phone it is a full-screen page, on a desktop a side panel).
 // The one exception: a phone page that was reloaded while the chart was open comes back to the chart (see smartBack.ts).
 export const sideTab = signal<SideTab | null>(isPhone() && restoredDepth() >= 1 ? null : 'watch');
