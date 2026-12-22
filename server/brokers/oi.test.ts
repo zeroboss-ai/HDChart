@@ -248,6 +248,35 @@ describe('Kotak Neo', () => {
     await kotakOiSource(async (p) => (calls.push(p), []), free).read(req([fo(1, '1', { exchangeType: 9 })]));
     expect(calls).toEqual([]);
   });
+
+  it('uses watchlist/option-chain when enabled for real full-day prev OI and falls back to quotes on 404', async () => {
+    const ocPaths: string[] = [];
+    const ocGet = async (path: string): Promise<unknown> => {
+      ocPaths.push(path);
+      return {
+        data: {
+          call: [{ inst: { neoSymbol: 'nse_fo|10001' }, quote: { ltp: '120.5', pc: '110', vol: '500' }, oi: { cur: '2540000', prev: '2400000', chg: '140000' } }],
+          put: [{ inst: { neoSymbol: 'nse_fo|10002' }, quote: { ltp: '95.1', pc: '105' }, oi: { cur: '4120000', chg: '170000' } }],
+        },
+      };
+    };
+    const out = await kotakOiSource(ocGet, free, true).read(req([rec(1), rec(2)]));
+    expect(ocPaths).toHaveLength(1);
+    expect(ocPaths[0]).toContain('/market-data/1.0/watchlist/option-chain?');
+    expect(out.get('NFO:C1')).toEqual({ oi: 2540000, prev: 2400000, ltp: 120.5, pc: 110, vol: 500 });
+    expect(out.get('NFO:C2')).toEqual({ oi: 4120000, prev: 3950000, ltp: 95.1, pc: 105 });
+
+    const fbPaths: string[] = [];
+    const fbGet = async (path: string): Promise<unknown> => {
+      fbPaths.push(path);
+      if (path.includes('option-chain')) throw new BrokerError('not found', 'bad_request', 404);
+      return [{ exchange_token: '10001', oi: '777' }];
+    };
+    const fb = await kotakOiSource(fbGet, free, true).read(req([rec(1)]));
+    expect(fbPaths[0]).toContain('option-chain');
+    expect(fbPaths[1]).toContain('/quotes/neosymbol/nse_fo|10001/all');
+    expect(fb.get('NFO:C1')).toEqual({ oi: 777 });
+  });
 });
 
 describe('Groww', () => {

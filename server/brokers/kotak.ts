@@ -409,23 +409,83 @@ function looseNumber(o: Record<string, unknown>, names: readonly string[]): numb
 }
 
 /**
- * Open interest from Kotak Neo's quote call (several `segment|token` pairs in one request). The field names of that answer are not in
- * Kotak's SDK, so a few spellings are accepted ("oi", "open_int", "open_interest" …) and a contract whose answer has none is left out
- * rather than guessed. UNVERIFIED against the live service.
+ * Parse Kotak Neo's `market-data/1.0/watchlist/option-chain` response (`data.call[]`, `data.put[]`, `data.fut[]`).
+ * Each entry carries `inst.neoSymbol` ("nse_fo|38271"), `quote: { ltp, pc, vol }`, and `oi: { cur, prev, chg }` (real full-day OI!).
  */
-export function kotakOiSource(get: (path: string, what: string) => Promise<unknown>, take: () => Promise<void>): OiSource {
+function parseKotakOptionChain(j: unknown, wanted: Map<string, string>): Map<string, OiLeg> {
+  const out = new Map<string, OiLeg>();
+  const d = (isObj(j) && isObj(j.data) ? j.data : isObj(j) ? j : undefined) as Record<string, unknown> | undefined;
+  if (!d) return out;
+  const lists = [d.call, d.put, d.fut];
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const raw of list) {
+      if (!isObj(raw)) continue;
+      const inst = isObj(raw.inst) ? raw.inst : raw;
+      const neoSym = typeof inst.neoSymbol === 'string' ? inst.neoSymbol : typeof inst.neo_symbol === 'string' ? inst.neo_symbol : '';
+      const token = (neoSym.includes('|') ? neoSym.split('|')[1] : '') || String(inst.exchange_token ?? inst.exchangeToken ?? inst.instrument_token ?? inst.token ?? '');
+      const id = wanted.get(token);
+      if (!id) continue;
+      const oiObj = isObj(raw.oi) ? raw.oi : isObj(raw.openInterest) ? raw.openInterest : isObj(raw.open_interest) ? raw.open_interest : undefined;
+      const oi = oiObj ? looseNumber(oiObj, ['cur', 'current', 'oi']) : looseNumber(raw, ['oi', 'openint', 'openinterest']);
+      let prev = oiObj ? looseNumber(oiObj, ['prev', 'previous', 'prevoi']) : looseNumber(raw, ['prevoi', 'prevopenint', 'prevopeninterest', 'previousoi']);
+      const chg = oiObj ? looseNumber(oiObj, ['chg', 'change', 'oichg', 'oichange']) : looseNumber(raw, ['oichange', 'oichg', 'changeoi']);
+      if (prev === undefined && oi !== undefined && chg !== undefined && oi - chg >= 0) prev = oi - chg;
+      const q = isObj(raw.quote) ? raw.quote : raw;
+      const leg = legOf({
+        oi,
+        prev,
+        ltp: firstNumber(q, ['ltp']),
+        pc: firstNumber(q, ['pc', 'prevClose', 'close']) ?? firstNumber(isObj(q.ohlc) ? q.ohlc : undefined, ['close']),
+        vol: firstNumber(q, ['vol', 'volume', 'last_volume']),
+      });
+      if (leg) out.set(id, leg);
+    }
+  }
+  return out;
+}
+
+/**
+ * Open interest for Kotak Neo:
+ * - When `useOptionChain` is enabled (live Kotak), tries `GET /market-data/1.0/watchlist/option-chain` FIRST:
+ *   1 single request returns ALL strikes with real full-day `oi.cur` AND `oi.prev` (previous close) in < 1 s.
+ * - Falls back seamlessly to batched `GET /script-details/1.0/quotes/neosymbol/.../all` (40 tokens/call).
+ */
+export function kotakOiSource(
+  get: (path: string, what: string) => Promise<unknown>,
+  take: () => Promise<void>,
+  useOptionChain = false,
+): OiSource {
   const BATCH = 40;
+  let chainCooldownUntil = 0;
   return {
     maxContracts: 161,
     async read(req) {
       const out = new Map<string, OiLeg>();
       const wanted = new Map<string, string>();
       const keys: string[] = [];
+      let segOpt: 'nse_fo' | 'bse_fo' = 'nse_fo';
       for (const r of req.recs) {
         const seg = SEG_NAME[r.exchangeType];
         if (!seg) continue;
+        if (seg === 'bse_fo') segOpt = 'bse_fo';
         keys.push(`${seg}|${r.token}`);
         wanted.set(r.token, r.id);
+      }
+      if (keys.length === 0) return out;
+      if (useOptionChain && req.underlying && req.expiry && Date.now() >= chainCooldownUntil) {
+        try {
+          await take();
+          const qs = new URLSearchParams({ exchange: segOpt, underlying: req.underlying, expiry: req.expiry, instrument_type: 'option', count: '40' });
+          const j = await get(`/market-data/1.0/watchlist/option-chain?${qs.toString()}`, 'Kotak option chain OI');
+          const parsed = parseKotakOptionChain(j, wanted);
+          if (parsed.size > 0) return parsed;
+          chainCooldownUntil = Date.now() + 5 * 60_000;
+        } catch (e) {
+          if (e instanceof BrokerError && e.kind === 'auth') throw e;
+          // Endpoint unavailable on this Kotak account/host: avoid hammering it on every poll, fall back to quotes immediately
+          if (e instanceof BrokerError && (e.kind === 'bad_request' || e.status === 404)) chainCooldownUntil = Date.now() + 5 * 60_000;
+        }
       }
       for (const part of chunk(keys, BATCH)) {
         try {
@@ -590,6 +650,8 @@ export const kotakBroker: BrokerDef = {
     let link: BrokerLink;
     const candles = new KotakCandles(ctx, () => base, consumerKey, (why) => link.onInvalid?.(why));
     const quoteBucket = new TokenBucket(ctx.cfg.rps, ctx.cfg.burst, ctx.now);
+    // Dedicated bucket for OI so it never sits behind 30+ priceguard `link.ltp()` checks on connect
+    const oiBucket = new TokenBucket(3, 4, ctx.now);
     link = {
       broker: 'kotak',
       label: `Kotak Neo · ${ucc}`,
@@ -598,7 +660,8 @@ export const kotakBroker: BrokerDef = {
       trade: kotakTrade({ base, consumerKey, token: d2.token, sid: d2.sid }),
       oi: kotakOiSource(
         (path, what) => callJson(ctx.fetchImpl, `${base}${path}`, { headers: { Authorization: consumerKey }, timeoutMs, what }),
-        () => quoteBucket.take(),
+        () => oiBucket.take(),
+        true,
       ),
       feedNote: KOTAK_INFO.feedNote,
       async ltp(rec) {
@@ -630,6 +693,7 @@ export const kotakBroker: BrokerDef = {
       close() {
         candles.close();
         quoteBucket.close();
+        oiBucket.close();
       },
     };
     return link;

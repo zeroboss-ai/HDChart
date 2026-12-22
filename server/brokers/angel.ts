@@ -31,6 +31,8 @@ export function angelOiSource(rest: AngelRest, src: TokenSource, gapMs = 1_100):
   const attempts = new Map<string, number>();
   const queued = new Set<string>();
   const queue: { exchange: string; token: string; key: string }[] = [];
+  // Dedicated gentle rate limiter for background getOIData calls so they NEVER starve chart candles or quoteFull
+  const prevBucket = new TokenBucket(2.5, 2);
   let pumping = false;
   let disabledUntil = 0;
 
@@ -65,7 +67,7 @@ export function angelOiSource(rest: AngelRest, src: TokenSource, gapMs = 1_100):
         if (prevCache.has(item.key)) continue;
         if (Date.now() < (retryAfter.get(item.key) ?? 0)) continue;
         try {
-          if (gapMs > 0) await src.bucket.take();
+          if (gapMs > 0) await prevBucket.take();
           const tok = await src.get();
           const v = await rest.prevCloseOi(tok, item.exchange, item.token, Date.now());
           if (v !== undefined) {
