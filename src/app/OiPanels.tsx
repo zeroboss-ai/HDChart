@@ -3,7 +3,7 @@
 // the future's buildup) and the Sensibull-style strike-wise OI chart with floating tooltip OVER the bar.
 
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { ChevronLeft, ChevronRight, X } from 'lucide-preact';
+import { X } from 'lucide-preact';
 import type { FnoOi, OiLeg, OiRow } from '../../shared/protocol';
 import { formatPrice } from '../chart/format';
 import { TEXT_SCALE, display } from '../state/display';
@@ -451,86 +451,56 @@ export function OiChart({
         </span>
       </div>
 
-      {/* Optional compact below-bar readout (hidden on full-screen desktop OI page, where the floating box on the bar is used) */}
-      {hideBottomDetail ? null : (
-      <div class="oi-detail" data-testid="oi-selected" role="region" aria-label={`Selected strike ${strikeLabel(selRow.strike)} open interest`}>
-        <div class="oi-detail-head">
-          <button
-            class="oi-step"
-            type="button"
-            aria-label="Previous strike"
-            data-testid="oi-sel-prev"
-            disabled={selIdx <= 0}
-            onClick={() => {
-              const next = selIdx - 1;
-              setHovered(null);
-              setSelected(shown[next].strike);
-              setTipOpen(true);
-              scrollToIdx(next);
-            }}
-          >
-            <ChevronLeft size={14} />
-          </button>
-          <span class="oi-sel-title">
-            <span class="muted">Strike</span>{' '}
-            <strong class="num" data-testid="oi-selected-strike">
-              {strikeLabel(selRow.strike)}
-            </strong>
-            {selRow.strike === atmStrike ? <span class="atm-tag">ATM</span> : null}
-            <span class="unit-tag">{unitSuffix}</span>
-          </span>
-          {selPcr !== undefined ? (
-            <span class="strike-pcr" title="Put-call ratio for the selected strike">
-              PCR <b class="num">{selPcr.toFixed(2)}</b>
-            </span>
-          ) : null}
-          <button
-            class="oi-step"
-            type="button"
-            aria-label="Next strike"
-            data-testid="oi-sel-next"
-            disabled={selIdx >= shown.length - 1}
-            onClick={() => {
-              const next = selIdx + 1;
-              setHovered(null);
-              setSelected(shown[next].strike);
-              setTipOpen(true);
-              scrollToIdx(next);
-            }}
-          >
-            <ChevronRight size={14} />
-          </button>
-        </div>
-
-        <div class="oi-detail-grid">
-          <div class="oi-side pe" data-testid="oi-sel-pe">
-            <div class="oi-side-hdr">
-              <i class="pe" />
-              <span>{mode === 'change' ? 'Put OI chg' : 'Put OI'}</span>
-            </div>
-            <div class="oi-kv">
-              <span class="k">{mode === 'change' ? 'Change in OI' : 'Open Interest'}</span>
-              <span class={`v num ${mode === 'change' ? chgClass(selPeChg) : ''}`} data-testid={mode === 'change' ? 'oi-sel-pe-chg' : 'oi-sel-pe-oi'}>
-                {mode === 'change' ? (selPeChg !== undefined ? fmtOi(scaled(selPeChg), true) : '—') : selPe ? fmtOi(scaled(selPe.oi)) : '—'}
+      {/* Totals across ALL currently selected strikes (5 / 10 / 15 / 20 / 25 / Show All) — never a single strike */}
+      {hideBottomDetail ? null : (() => {
+        const rangeTot = totals(shown);
+        const rangePcr = pcr(shown);
+        return (
+          <div class="oi-detail" data-testid="oi-range-totals" role="region" aria-label={`Totals across ${shown.length} selected strikes`}>
+            <div class="oi-detail-head">
+              <span class="oi-sel-title">
+                <strong class="num" data-testid="oi-range-count">
+                  All {shown.length} strikes
+                </strong>
+                <span class="unit-tag">{unitSuffix}</span>
               </span>
+              {rangePcr !== undefined ? (
+                <span class="strike-pcr" title="Put-call ratio across the selected strike range">
+                  PCR <b class="num">{rangePcr.toFixed(2)}</b>
+                </span>
+              ) : null}
+            </div>
+
+            <div class="oi-detail-grid">
+              <div class="oi-side pe" data-testid="oi-tot-pe">
+                <div class="oi-side-hdr">
+                  <i class="pe" />
+                  <span>{mode === 'change' ? 'Put OI change' : 'Put OI'}</span>
+                </div>
+                <div class="oi-kv">
+                  <span class="k">{mode === 'change' ? 'Total change' : 'Total OI'}</span>
+                  <span class={`v num ${mode === 'change' ? chgClass(rangeTot.peChg) : ''}`} data-testid={mode === 'change' ? 'oi-tot-pe-chg' : 'oi-tot-pe-oi'}>
+                    {mode === 'change' ? (rangeTot.peChg !== undefined ? fmtOi(scaled(rangeTot.peChg), true) : '—') : fmtOi(scaled(rangeTot.pe))}
+                  </span>
+                </div>
+              </div>
+
+              <div class="oi-side ce" data-testid="oi-tot-ce">
+                <div class="oi-side-hdr">
+                  <i class="ce" />
+                  <span>{mode === 'change' ? 'Call OI change' : 'Call OI'}</span>
+                </div>
+                <div class="oi-kv">
+                  <span class="k">{mode === 'change' ? 'Total change' : 'Total OI'}</span>
+                  <span class={`v num ${mode === 'change' ? chgClass(rangeTot.ceChg) : ''}`} data-testid={mode === 'change' ? 'oi-tot-ce-chg' : 'oi-tot-ce-oi'}>
+                    {mode === 'change' ? (rangeTot.ceChg !== undefined ? fmtOi(scaled(rangeTot.ceChg), true) : '—') : fmtOi(scaled(rangeTot.ce))}
+                  </span>
+                </div>
+              </div>
             </div>
           </div>
-
-          <div class="oi-side ce" data-testid="oi-sel-ce">
-            <div class="oi-side-hdr">
-              <i class="ce" />
-              <span>{mode === 'change' ? 'Call OI chg' : 'Call OI'}</span>
-            </div>
-            <div class="oi-kv">
-              <span class="k">{mode === 'change' ? 'Change in OI' : 'Open Interest'}</span>
-              <span class={`v num ${mode === 'change' ? chgClass(selCeChg) : ''}`} data-testid={mode === 'change' ? 'oi-sel-ce-chg' : 'oi-sel-ce-oi'}>
-                {mode === 'change' ? (selCeChg !== undefined ? fmtOi(scaled(selCeChg), true) : '—') : selCe ? fmtOi(scaled(selCe.oi)) : '—'}
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
-      )}
+        );
+      })()}
     </div>
   );
 }
