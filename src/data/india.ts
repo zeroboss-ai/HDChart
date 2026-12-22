@@ -331,14 +331,14 @@ export class HubClient {
    * Sign this browser in to a broker account through the hub. Multiple accounts (same or different brokers) stay connected
    * together; existing accounts remain live. On success the socket re-opens only if this became the primary feed account.
    */
-  async connect(broker: string, fields: Record<string, string>, alias?: string): Promise<ConnectedInfo> {
+  async connect(broker: string, fields: Record<string, string>, alias?: string, loginMode?: 'daily' | 'auto'): Promise<ConnectedInfo> {
     let res: Response;
     try {
       res = await this.fetchImpl(this.base + '/api/in/connect', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         credentials: this.base ? 'include' : 'same-origin',
-        body: JSON.stringify({ broker, fields, ...(alias ? { alias } : {}) }),
+        body: JSON.stringify({ broker, fields, ...(alias ? { alias } : {}), ...(loginMode ? { loginMode } : {}) }),
       });
     } catch {
       throw new ConnectError('Could not reach the HD Chart server. Check your connection and try again.', 'network', 0);

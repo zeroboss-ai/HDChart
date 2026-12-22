@@ -734,6 +734,8 @@
 .lp-acct-sel { width: 100%; height: 28px; padding: 0 8px; font-size: calc(12px * var(--ts, 1)); font-weight: 650; }
 .conn-list { display: flex; flex-direction: column; gap: 8px; }
 .conn-row { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel-2); flex-wrap: wrap; }
+.totp-seg { width: fit-content; max-width: 100%; flex-wrap: wrap; }
+.totp-seg button { white-space: nowrap; flex: 1 1 auto; }
 .sp-note { font-size: calc(11px * var(--ts, 1)); color: var(--text-3); padding: 4px 8px; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--border); line-height: 1.3; }
 .sp-legs { display: flex; flex-direction: column; gap: 7px; overflow-y: auto; min-height: 0; max-height: 270px; padding-right: 1px; }
 .sp-leg { display: flex; flex-direction: column; gap: 6px; padding: 8px 9px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-elev); }

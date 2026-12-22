@@ -12,12 +12,13 @@
 import type { BrokerInfo, ConnectedInfo, SessionInfo } from '../../shared/protocol';
 import { BrokerVault, MIN_PASSPHRASE } from './brokerStore';
 import { ConnectError, FormError, canSignInAgain, toRequestFields, toSavedFields, validateForm } from './connect';
+import { isTotpCode, isTotpSecret } from './totp';
 
 export interface PersonalHub {
   readonly session: SessionInfo | null;
   onChange(cb: () => void): () => void;
   brokers(): Promise<{ enabled: boolean; brokers: BrokerInfo[] }>;
-  connect(broker: string, fields: Record<string, string>, alias?: string): Promise<ConnectedInfo>;
+  connect(broker: string, fields: Record<string, string>, alias?: string, loginMode?: 'daily' | 'auto'): Promise<ConnectedInfo>;
   disconnect(accountId?: string): Promise<void>;
   setActiveAccount?(accountId: string): Promise<ConnectedInfo | undefined>;
 }
@@ -47,6 +48,8 @@ export interface SignInOptions {
   passphrase?: string;
   /** optional user nickname for distinguishing multiple accounts of the same broker */
   alias?: string;
+  /** explicit mode: 'daily' = one-time 6-digit TOTP (valid today only); 'auto' = authenticator secret (auto-login daily) */
+  loginMode?: 'daily' | 'auto';
 }
 
 export interface SignInResult {
@@ -176,7 +179,7 @@ export class PersonalLogin {
       this.set({ phase: 'connecting', broker });
       try {
         const fields = await toRequestFields(info, saved, this.now());
-        const c = await this.hub.connect(broker, fields);
+        const c = await this.hub.connect(broker, fields, undefined, 'auto');
         this.set({ phase: 'connected', broker: c.broker });
       } catch (e) {
         this.fail(broker, e);
@@ -221,10 +224,13 @@ export class PersonalLogin {
     this.busy++;
     this.set({ phase: 'connecting', broker: info.id });
     try {
+      const totpField = info.fields.find((f) => f.kind === 'totp');
+      const totpVal = totpField ? (values[totpField.key] ?? '').trim() : '';
+      const inferredMode: 'daily' | 'auto' | undefined = opts.loginMode ?? (totpField ? (isTotpCode(totpVal) ? 'daily' : isTotpSecret(totpVal) ? 'auto' : undefined) : undefined);
       const fields = await toRequestFields(info, values, this.now());
       let connected: ConnectedInfo;
       try {
-        connected = await this.hub.connect(info.id, fields, opts.alias?.trim() || undefined);
+        connected = await this.hub.connect(info.id, fields, opts.alias?.trim() || undefined, inferredMode);
       } catch (e) {
         this.set({ phase: this.hub.session?.connected ? 'connected' : 'idle', broker: this.hub.session?.connected?.broker });
         throw e;
@@ -234,9 +240,20 @@ export class PersonalLogin {
       if (opts.remember) {
         const keep = toSavedFields(info, values);
         reusable = canSignInAgain(info, keep);
-        saved = await this.vault.save(info.id, keep, opts.passphrase || undefined);
-        this.vault.clearRejected(info.id);
-      } else this.vault.forget(info.id);
+        // Protect an existing saved auto-login secret when adding a 2nd account with a 1-day 6-digit TOTP
+        const existingSaved = this.vault.has(info.id) && this.vault.isReadable(info.id) ? await this.vault.open(info.id).catch(() => null) : null;
+        const existingIsAuto = existingSaved ? canSignInAgain(info, existingSaved) : this.vault.isEncrypted(info.id);
+        const wouldDowngradeAuto = inferredMode === 'daily' && !reusable && existingIsAuto;
+        if (wouldDowngradeAuto) {
+          saved = null;
+        } else {
+          saved = await this.vault.save(info.id, keep, opts.passphrase || undefined);
+          this.vault.clearRejected(info.id);
+        }
+      } else if (!this.vault.has(info.id) || inferredMode !== 'daily') {
+        // Unticking "Remember" when adding a one-day TOTP account must not wipe a previously saved auto-login account
+        this.vault.forget(info.id);
+      }
       this.halted = false;
       this.attempts = [];
       this.set({ phase: 'connected', broker: connected.broker });

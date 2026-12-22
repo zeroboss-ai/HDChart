@@ -19,6 +19,7 @@ import { formatIstMinute } from '../util/time';
 import { columns, eachCsvRow, parseCsv } from './csv';
 import { DerivativeBook, istDateOfEpoch, parseExpiryText, strikeText } from './derivatives';
 import { BrokerError } from './errors';
+import { next0600Ist } from './groww';
 import { kotakTrade } from './kotakTrade';
 import { checkCandleTimes } from './guard';
 import { callJson, detailOf, fetchBytes } from './http';
@@ -655,6 +656,7 @@ export const kotakBroker: BrokerDef = {
     link = {
       broker: 'kotak',
       label: `Kotak Neo · ${ucc}`,
+      expiresAt: next0600Ist(ctx.now()),
       master,
       candles,
       trade: kotakTrade({ base, consumerKey, token: d2.token, sid: d2.sid }),

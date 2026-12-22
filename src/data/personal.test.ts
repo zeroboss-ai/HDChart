@@ -301,6 +301,17 @@ describe('signIn (the form)', () => {
     expect(hub.connects.length).toBe(n + 1);
   });
 
+  it('keeps an existing saved authenticator secret when adding another account with a 1-day 6-digit TOTP', async () => {
+    const { vault, p } = rig();
+    await vault.save('kotak', KOTAK_SECRET);
+    const r = await p.signIn(KOTAK, { ...KOTAK_CODE, ucc: 'XYZ99' }, { remember: true, alias: 'Account 2', loginMode: 'daily' });
+    expect(r.saved).toBeNull();
+    expect(await vault.open('kotak')).toEqual(KOTAK_SECRET);
+    const r2 = await p.signIn(KOTAK, { ...KOTAK_CODE, ucc: 'XYZ88' }, { remember: false, alias: 'Account 3', loginMode: 'daily' });
+    expect(r2.saved).toBeNull();
+    expect(await vault.open('kotak')).toEqual(KOTAK_SECRET);
+  });
+
   it('a network failure leaves the form usable (idle) and does not mark anything refused', async () => {
     const { hub, vault, p } = rig();
     await vault.save('kotak', KOTAK_SECRET);

@@ -4,6 +4,7 @@
 
 import { randomBytes } from 'node:crypto';
 import type { HubConfig } from './config';
+import { next0600Ist } from './brokers/groww';
 import type { BrokerLink } from './brokers/types';
 
 export const COOKIE_PERSONAL = 'zt_ps';
@@ -52,6 +53,7 @@ export class PersonalSession {
     readonly createdAt: number,
     private readonly onInvalid: (s: PersonalSession, reason: string) => void,
     readonly alias?: string,
+    readonly loginMode?: 'daily' | 'auto',
   ) {
     this.lastSeen = createdAt;
     this.accountId = randomBytes(9).toString('base64url');
@@ -79,18 +81,20 @@ export class PersonalSessions {
   }
 
   /** returns null when the table is full */
-  create(link: BrokerLink, alias?: string): PersonalSession | null {
+  create(link: BrokerLink, alias?: string, loginMode?: 'daily' | 'auto'): PersonalSession | null {
     this.sweep();
     if (this.m.size >= this.cfg.limits.maxPersonalSessions) return null;
     const id = randomBytes(32).toString('base64url');
-    const s = new PersonalSession(id, link, this.now(), this.onInvalid, alias);
+    const s = new PersonalSession(id, link, this.now(), this.onInvalid, alias, loginMode);
     this.m.set(id, s);
     return s;
   }
 
   endOf(s: PersonalSession): number {
     const ttl = s.createdAt + this.cfg.timing.personalSessionTtlMs;
-    return s.link.expiresAt !== undefined ? Math.min(ttl, s.link.expiresAt) : ttl;
+    let end = s.link.expiresAt !== undefined ? Math.min(ttl, s.link.expiresAt) : ttl;
+    if (s.loginMode === 'daily') end = Math.min(end, next0600Ist(s.createdAt));
+    return end;
   }
 
   get(id: string | undefined): PersonalSession | undefined {

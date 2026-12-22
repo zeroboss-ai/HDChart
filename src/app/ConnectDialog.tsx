@@ -53,31 +53,90 @@ function CodePreview({ secret }: { secret: string }) {
   );
 }
 
-function FieldRow({ f, value, onChange, show, problem }: { f: FieldSpec; value: string; onChange: (v: string) => void; show: boolean; problem?: string }) {
-  const hidden = (f.kind === 'secret' || f.kind === 'totp') && !show;
+function FieldRow({
+  f,
+  value,
+  onChange,
+  show,
+  problem,
+  totpMode,
+  onTotpMode,
+}: {
+  f: FieldSpec;
+  value: string;
+  onChange: (v: string) => void;
+  show: boolean;
+  problem?: string;
+  totpMode?: 'daily' | 'auto';
+  onTotpMode?: (m: 'daily' | 'auto') => void;
+}) {
+  const isTotp = f.kind === 'totp';
+  const mode = totpMode ?? 'daily';
+  const hidden = (f.kind === 'secret' || (isTotp && mode === 'auto')) && !show;
   const trimmed = value.trim();
+  const placeholder = isTotp ? (mode === 'daily' ? 'Enter 6-digit code (e.g. 123456)' : 'Paste authenticator secret key (Base32)') : f.placeholder;
+  const label = isTotp ? (mode === 'daily' ? '6-digit TOTP (today only)' : 'Authenticator secret (auto daily)') : f.label;
   return (
     <div class="field">
       <label>
-        {f.label}
+        {label}
         {f.required ? '' : ' (optional)'}
-        <span class={`ftag ${f.stays === 'browser' ? 'local' : 'sent'}`}>{f.stays === 'browser' ? 'stays on this device' : 'sent to the server'}</span>
+        <span class={`ftag ${isTotp && mode === 'auto' ? 'local' : f.stays === 'browser' ? 'local' : 'sent'}`}>
+          {isTotp ? (mode === 'auto' ? 'stays on this device' : 'one-time · 1 day') : f.stays === 'browser' ? 'stays on this device' : 'sent to the server'}
+        </span>
       </label>
+      {isTotp && onTotpMode ? (
+        <div class="seg sm totp-seg" role="tablist" aria-label="Login method">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'daily'}
+            class={mode === 'daily' ? 'on' : ''}
+            data-testid="totp-mode-daily"
+            onClick={() => onTotpMode('daily')}
+          >
+            6-digit TOTP (1 day)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'auto'}
+            class={mode === 'auto' ? 'on' : ''}
+            data-testid="totp-mode-auto"
+            onClick={() => onTotpMode('auto')}
+          >
+            Authenticator secret (auto daily)
+          </button>
+        </div>
+      ) : null}
       <input
         class="input"
         type={(hidden ? 'password' : 'text') as 'text'}
-        inputMode={f.inputMode ?? 'text'}
+        inputMode={isTotp ? (mode === 'daily' ? 'numeric' : 'text') : f.inputMode ?? 'text'}
         autocomplete="off"
         autocapitalize="off"
         spellcheck={false}
-        placeholder={f.placeholder}
-        maxLength={f.maxLen ?? 4096}
+        placeholder={placeholder}
+        maxLength={isTotp && mode === 'daily' ? 6 : f.maxLen ?? 4096}
         value={value}
+        data-testid={isTotp ? 'connect-totp-input' : undefined}
         onInput={(e) => onChange((e.currentTarget as HTMLInputElement).value)}
       />
-      <span class="muted" style="font-size:calc(12px * var(--ts, 1))">{f.help}</span>
-      {f.kind === 'totp' && trimmed && !isTotpCode(trimmed) && isTotpSecret(trimmed) ? <CodePreview secret={trimmed} /> : null}
-      {f.kind === 'totp' && isTotpCode(trimmed) ? <span class="muted" style="font-size:calc(12px * var(--ts, 1))">One-time code — used now and never saved. To skip typing it on later visits, paste the authenticator secret here instead.</span> : null}
+      {isTotp ? (
+        mode === 'daily' ? (
+          <span class="muted" style="font-size:calc(12px * var(--ts, 1))">
+            Logs in for today only (until next morning). Tomorrow, enter a fresh 6-digit TOTP. This code is never saved.
+          </span>
+        ) : (
+          <span class="muted" style="font-size:calc(12px * var(--ts, 1))">
+            Paste the Base32 secret from your authenticator setup — it stays in this browser and logs in automatically every day.
+          </span>
+        )
+      ) : (
+        <span class="muted" style="font-size:calc(12px * var(--ts, 1))">{f.help}</span>
+      )}
+      {isTotp && mode === 'auto' && trimmed && !isTotpCode(trimmed) && isTotpSecret(trimmed) ? <CodePreview secret={trimmed} /> : null}
+      {isTotp && isTotpCode(trimmed) && mode === 'auto' ? <span class="muted" style="font-size:calc(12px * var(--ts, 1))">That looks like a 6-digit code — switch to “6-digit TOTP (1 day)” above, or paste your long secret key to auto-login daily.</span> : null}
       {problem ? <span class="down" style="font-size:calc(13px * var(--ts, 1))">{problem}</span> : null}
     </div>
   );
@@ -110,6 +169,7 @@ export function ConnectDialog() {
   const [sel, setSel] = useState('');
   const [values, setValues] = useState<Record<string, string>>({});
   const [alias, setAlias] = useState('');
+  const [totpMode, setTotpMode] = useState<'daily' | 'auto'>('daily');
   const [show, setShow] = useState(false);
   const [remember, setRemember] = useState(vault.persistent);
   const [lock, setLock] = useState(false);
@@ -168,15 +228,21 @@ export function ConnectDialog() {
     setSubmitted(false);
     setUnlockErr('');
     setValues({});
+    setTotpMode('daily');
     setLock(vault.isEncrypted(sel));
     if (vault.has(sel) && vault.isReadable(sel)) {
       let live = true;
-      void vault.open(sel).then((v) => live && v && setValues(v));
+      void vault.open(sel).then((v) => {
+        if (!live || !v) return;
+        setValues(v);
+        const tf = catalog?.find((b) => b.id === sel)?.fields.find((f) => f.kind === 'totp');
+        if (tf && v[tf.key] && isTotpSecret(v[tf.key])) setTotpMode('auto');
+      });
       return () => {
         live = false;
       };
     }
-  }, [sel]);
+  }, [sel, catalog]);
 
   const problems: FormProblem[] = info && submitted ? validateForm(info, values) : [];
   const problemOf = (k: string) => problems.find((p) => p.key === k)?.message;
@@ -197,13 +263,19 @@ export function ConnectDialog() {
     if (validateForm(info, values).length > 0) return;
     setBusy(true);
     try {
-      const r = await personal.signIn(info, values, { remember, passphrase: remember && lock ? pass : undefined, alias: alias.trim() || undefined });
+      const r = await personal.signIn(info, values, {
+        remember,
+        passphrase: remember && lock ? pass : undefined,
+        alias: alias.trim() || undefined,
+        ...(info.fields.some((f) => f.kind === 'totp') ? { loginMode: totpMode } : {}),
+      });
       await done();
       const total = client.session?.accounts?.length ?? 1;
-      toast(`Connected to ${r.connected.label}`, total > 1 ? `${total} broker accounts active` : r.connected.feedNote);
+      const modeText = r.connected.loginMode === 'daily' ? 'connected for today (TOTP)' : r.connected.loginMode === 'auto' ? 'auto-login daily enabled' : '';
+      toast(`Connected to ${r.connected.label}`, [total > 1 ? `${total} broker accounts active` : '', modeText || r.connected.feedNote || ''].filter(Boolean).join(' · '));
       setAlias('');
       if (remember && r.saved === false) toast('Could not save on this device', 'The browser refused to keep the details (private window or storage blocked). You will need to enter them again next time.', 'warn');
-      else if (remember && r.saved && !r.reusable) toast('Saved — but next visit needs a fresh code', 'A one-time code cannot be saved. Paste your authenticator secret instead to sign in without typing.', 'info', 9000);
+      else if (remember && r.saved && !r.reusable) toast('Saved for faster morning login', 'Your 6-digit TOTP is valid for today only — tomorrow enter a fresh 6-digit code. Use “Authenticator secret (auto daily)” to sign in automatically.', 'info', 9000);
       close();
     } catch (e) {
       if (e instanceof FormError) {
@@ -370,6 +442,7 @@ export function ConnectDialog() {
                         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                           <b>{acc.label}</b>
                           {isPrimary ? <span class="lp-exp">Chart feed</span> : null}
+                          {acc.loginMode === 'daily' ? <span class="lp-prod">Today only · TOTP</span> : acc.loginMode === 'auto' ? <span class="lp-exp">Auto daily</span> : null}
                           {acc.tradeSupported === false ? <span class="lp-prod">Data only</span> : null}
                         </div>
                         {acc.expiresAt ? <div class="muted" style="font-size:calc(11.5px * var(--ts, 1))">Ends ~{istTime(acc.expiresAt)}</div> : null}
@@ -489,7 +562,29 @@ export function ConnectDialog() {
                             <span class="muted" style="font-size:calc(12px * var(--ts, 1))">Helps tell apart 2–4 accounts of the same broker in the order dropdown.</span>
                           </div>
                           {info.fields.map((f) => (
-                            <FieldRow key={f.key} f={f} value={values[f.key] ?? ''} onChange={(v) => setValues((cur) => ({ ...cur, [f.key]: v }))} show={show} problem={problemOf(f.key)} />
+                            <FieldRow
+                              key={f.key}
+                              f={f}
+                              value={values[f.key] ?? ''}
+                              onChange={(v) => setValues((cur) => ({ ...cur, [f.key]: v }))}
+                              show={show}
+                              problem={problemOf(f.key)}
+                              totpMode={f.kind === 'totp' ? totpMode : undefined}
+                              onTotpMode={
+                                f.kind === 'totp'
+                                  ? (m) => {
+                                      setTotpMode(m);
+                                      setValues((cur) => {
+                                        const v = (cur[f.key] ?? '').trim();
+                                        if (!v) return cur;
+                                        if (m === 'daily' && !isTotpCode(v)) return { ...cur, [f.key]: '' };
+                                        if (m === 'auto' && isTotpCode(v)) return { ...cur, [f.key]: '' };
+                                        return cur;
+                                      });
+                                    }
+                                  : undefined
+                              }
+                            />
                           ))}
 
                           <div class="remember">
@@ -532,6 +627,23 @@ export function ConnectDialog() {
                             <button class="btn primary" disabled={busy} onClick={() => void connect()} data-testid="connect-submit">
                               {busy ? 'Connecting…' : accounts.length > 0 ? `Add ${info.name} account` : `Connect ${info.name}`}
                             </button>
+                            {Object.keys(values).length > 0 ? (
+                              <button
+                                type="button"
+                                class="btn"
+                                disabled={busy}
+                                data-testid="connect-clear-form"
+                                onClick={() => {
+                                  setValues({});
+                                  setAlias('');
+                                  setSubmitted(false);
+                                  setErr('');
+                                  setTotpMode('daily');
+                                }}
+                              >
+                                New blank account
+                              </button>
+                            ) : null}
                             {savedHere ? (
                               <button class="btn danger" disabled={busy} onClick={forget}>
                                 <Trash2 size={13} /> Forget saved details

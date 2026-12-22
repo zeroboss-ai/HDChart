@@ -490,21 +490,24 @@ describe('multiple broker accounts in one browser session', () => {
   it('keeps multiple accounts of the same broker alive, switches chart feed, routes trade by accountId, and disconnects individually', async () => {
     const { port } = await setup({ TRADING_ENABLED: '1', TRADE_ALLOW_DIRECT: '1' });
 
-    const c1 = await req(port, 'POST', '/api/in/connect', { body: { ...connectBody(), alias: 'Main' } });
+    const c1 = await req(port, 'POST', '/api/in/connect', { body: { ...connectBody(), alias: 'Main', loginMode: 'auto' } });
     expect(c1.status).toBe(200);
     const cookie1 = cookieOf(c1);
-    const b1 = c1.json<{ connected: { id: string; label: string }; accounts: Array<{ id: string; label: string; active: boolean }> }>();
+    const b1 = c1.json<{ connected: { id: string; label: string; loginMode?: string }; accounts: Array<{ id: string; label: string; active: boolean; loginMode?: string }> }>();
     expect(b1.accounts).toHaveLength(1);
     expect(b1.connected.label).toBe('Groww · Main');
+    expect(b1.connected.loginMode).toBe('auto');
 
-    const c2 = await req(port, 'POST', '/api/in/connect', { headers: { cookie: cookie1 }, body: { ...connectBody(), alias: 'HUF' } });
+    const c2 = await req(port, 'POST', '/api/in/connect', { headers: { cookie: cookie1 }, body: { ...connectBody(), alias: 'HUF', loginMode: 'daily' } });
     expect(c2.status).toBe(200);
     const cookie2 = cookieOf(c2);
-    const b2 = c2.json<{ connected: { id: string; label: string }; accounts: Array<{ id: string; label: string; active: boolean }> }>();
+    const b2 = c2.json<{ connected: { id: string; label: string }; accounts: Array<{ id: string; label: string; active: boolean; loginMode?: string; expiresAt?: number }> }>();
     expect(b2.accounts).toHaveLength(2);
     expect(b2.accounts.map((a) => a.label)).toEqual(['Groww · Main', 'Groww · HUF']);
     expect(b2.accounts[0].active).toBe(true);
     expect(b2.accounts[1].active).toBe(false);
+    expect(b2.accounts[1].loginMode).toBe('daily');
+    expect(b2.accounts[1].expiresAt).toBeDefined();
 
     // Connect a third generic Groww account with no alias — kept separately too
     const c3 = await req(port, 'POST', '/api/in/connect', { headers: { cookie: cookie2 }, body: connectBody() });

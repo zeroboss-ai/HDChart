@@ -60,6 +60,8 @@ export interface ConnectRequest {
   fields: Record<string, string>;
   /** optional user-chosen label for distinguishing multiple accounts of the same broker (e.g. "Main", "HUF") */
   alias?: string;
+  /** 'daily' = one-time 6-digit TOTP (valid until next morning); 'auto' = browser-derived from saved authenticator secret */
+  loginMode?: 'daily' | 'auto';
 }
 
 export interface ConnectedInfo {
@@ -71,6 +73,8 @@ export interface ConnectedInfo {
   label: string;
   /** optional user nickname */
   alias?: string;
+  /** 'daily' = logged in with 6-digit TOTP for today only; 'auto' = auto-login using saved authenticator secret */
+  loginMode?: 'daily' | 'auto';
   /** true for the account currently feeding live market data / charts */
   active?: boolean;
   /** true when order placement is supported for this broker adapter */

@@ -235,7 +235,7 @@ export const DEFAULT_TIMING: HubTiming = {
   marketCheckMs: 15_000,
   instrumentRefreshMs: 24 * HOUR,
   instrumentTimeoutMs: 30_000,
-  personalSessionTtlMs: 12 * HOUR,
+  personalSessionTtlMs: 24 * HOUR,
   pollMs: 1_500,
   masterMaxAgeMs: 12 * HOUR,
 };

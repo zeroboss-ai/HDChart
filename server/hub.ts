@@ -429,6 +429,7 @@ export class Hub implements ClientHost {
       name,
       label,
       ...(p.alias ? { alias: p.alias } : {}),
+      ...(p.loginMode ? { loginMode: p.loginMode } : {}),
       active: primaryId ? p.accountId === primaryId : true,
       tradeSupported: !!p.link.trade,
     };
@@ -504,11 +505,12 @@ export class Hub implements ClientHost {
     if (!this.cfg.personalLogin) throw new HttpError(404, 'not_found', 'Connecting your own broker is switched off on this server.');
     if (!this.connectIpLimit.hit('c|' + ip)) throw new HttpError(429, 'rate_limited', 'Too many connection attempts. Wait a minute and try again.');
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'bad_request', 'Expected { broker, fields }.');
-    const b = body as { broker?: unknown; fields?: unknown; alias?: unknown };
+    const b = body as { broker?: unknown; fields?: unknown; alias?: unknown; loginMode?: unknown };
     const def = getBroker(b.broker);
     if (!def) throw new HttpError(400, 'unknown_broker', 'Unknown broker.');
     const rawAlias = typeof b.alias === 'string' ? b.alias.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 32) : '';
     const alias = rawAlias || undefined;
+    const loginMode: 'daily' | 'auto' | undefined = b.loginMode === 'daily' || b.loginMode === 'auto' ? b.loginMode : undefined;
     let fields: Record<string, string>;
     try {
       fields = validateFields(def.info, b.fields);
@@ -558,7 +560,7 @@ export class Hub implements ClientHost {
       this.log.warn('broker connect crashed', { broker: def.info.id, err: safeText(e, 120) });
       throw new HttpError(502, 'broker_unreachable', `Could not sign in to ${def.info.name}.`);
     }
-    const session = this.personal.create(link, alias);
+    const session = this.personal.create(link, alias, loginMode);
     if (!session) {
       link.close();
       throw new HttpError(503, 'busy', 'The hub is full right now. Try again later.');
