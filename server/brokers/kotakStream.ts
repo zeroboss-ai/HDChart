@@ -23,8 +23,8 @@ const BATCH = 100;
 const MAX_TOKENS = 3000; // the SDK's own subscription cap
 
 /** canonical segment code (what the hub uses) ↔ Kotak segment name */
-export const SEG_NAME: Record<number, string> = { 1: 'nse_cm', 2: 'nse_fo', 3: 'bse_cm' };
-export const SEG_CODE: Record<string, number> = { nse_cm: 1, nse_fo: 2, bse_cm: 3 };
+export const SEG_NAME: Record<number, string> = { 1: 'nse_cm', 2: 'nse_fo', 3: 'bse_cm', 4: 'bse_fo' };
+export const SEG_CODE: Record<string, number> = { nse_cm: 1, nse_fo: 2, bse_cm: 3, bse_fo: 4 };
 
 type Intent = 'lite' | 'scrips' | 'depth' | 'index';
 const SUBSCRIBE: Record<Intent, string> = { lite: 'subscribeScripsLite', scrips: 'subscribeScrips', depth: 'subscribeDepth', index: 'subscribeIndices' };

@@ -168,8 +168,8 @@ export function useOiFeed(chain: FnoChain | null, spot: () => number | undefined
           setOi(r);
           setProblem(null);
           setRefreshing(false);
-          // Poll faster while the broker's full-day previous-close OI is still warming up in the background
-          timer = setTimeout(load, r.hasPrev ? OI_REFRESH_MS : 4_000);
+          // Poll faster while the broker's full-day previous-close OI is still warming up or partially synced
+          timer = setTimeout(load, r.hasPrev && !r.prevPartial ? OI_REFRESH_MS : 4_000);
         },
         (e) => {
           if (!live) return;

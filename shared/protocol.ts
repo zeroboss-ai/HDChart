@@ -210,6 +210,8 @@ export interface FnoOi {
   hasPrev: boolean;
   /** where `prev` came from: the broker's previous close ('broker') or this hub's first snapshot today ('session') */
   prevSource?: 'broker' | 'session';
+  /** true when some strikes are still missing `prev` (e.g. background previous-close OI sync is still in progress) */
+  prevPartial?: boolean;
   /** UNIX ms when the hub captured the intraday baseline (present when prevSource === 'session') */
   baselineAt?: number;
 }

@@ -170,7 +170,30 @@ describe('OiService', () => {
     const r2 = await svc.get(ask);
     expect(r2.hasPrev).toBe(true);
     expect(r2.prevSource).toBe('broker');
+    expect(r2.prevPartial).toBeUndefined();
     expect(r2.rows[1].ce).toEqual({ oi: 1250, prev: 1000 });
+  });
+
+  it('marks Angel One OI as prevPartial and keeps short 3s cache until all strikes have previous-close OI', async () => {
+    let t = Date.UTC(2026, 11, 21, 5, 30);
+    let fillAll = false;
+    const src = source(600, (r) =>
+      new Map(r.recs.map((x, i) => [x.id, fillAll || i === 0 ? { oi: 1250, prev: 1000 } : { oi: 1000 }])),
+    );
+    const svc = new OiService(10_000, () => t);
+    const ask = { broker: 'angel' as const, source: src, master, chain, centre: 25000, strikes: 1 };
+
+    const r1 = await svc.get(ask);
+    expect(r1.hasPrev).toBe(true);
+    expect(r1.prevSource).toBe('broker');
+    expect(r1.prevPartial).toBe(true);
+
+    // After 4s (>3s warming TTL, <10s full TTL), refreshes and clears prevPartial once all legs are synced
+    t += 4_000;
+    fillAll = true;
+    const r2 = await svc.get(ask);
+    expect(r2.hasPrev).toBe(true);
+    expect(r2.prevPartial).toBeUndefined();
   });
 
   it('tracks an intraday session baseline for Kotak Neo when quotes omit previous-close OI and resets on a new IST day', async () => {

@@ -38,6 +38,8 @@ interface FakeOpts {
   noBse?: boolean;
   /** the nse_fo.csv text (default: the file is not there) */
   fo?: string;
+  /** the bse_fo.csv text (default: the file is not there) */
+  bfo?: string;
   feedFromConfig?: string;
   baseUrl?: string;
 }
@@ -58,6 +60,7 @@ function fakeKotak(o: FakeOpts = {}): { fetchImpl: typeof fetch; seen: Seen[]; c
     }
     if (path.endsWith('/nse_cm.csv')) return new Response(NSE_CSV);
     if (path.endsWith('/nse_fo.csv')) return o.fo !== undefined ? new Response(o.fo) : new Response('nope', { status: 404 });
+    if (path.endsWith('/bse_fo.csv')) return o.bfo !== undefined ? new Response(o.bfo) : new Response('nope', { status: 404 });
     if (path.endsWith('/bse_cm.csv')) return o.noBse ? new Response('nope', { status: 500 }) : new Response(BSE_CSV);
     if (h.authorization !== KEY) return json(401, { message: 'Invalid consumer key' });
     if (path.endsWith('/login/1.0/tradeApiLogin')) {
@@ -72,7 +75,7 @@ function fakeKotak(o: FakeOpts = {}): { fetchImpl: typeof fetch; seen: Seen[]; c
       return json(200, { data: { token: 'EDITTOKEN-1', sid: 'EDITSID-1', ucc: 'ABC12', dataCenter: 'e21', baseUrl: o.baseUrl ?? 'https://e21.kotaksecurities.com', greetingName: 'Test' } });
     }
     if (path.endsWith('/masterscrip/file-paths')) {
-      return json(200, { data: { filesPaths: ['https://cdn.kotaksecurities.com/scrip/2026-11-26/nse_cm.csv', 'https://cdn.kotaksecurities.com/scrip/2026-11-26/bse_cm.csv', 'https://cdn.kotaksecurities.com/scrip/2026-11-26/nse_fo.csv'] } });
+      return json(200, { data: { filesPaths: ['https://cdn.kotaksecurities.com/scrip/2026-11-26/nse_cm.csv', 'https://cdn.kotaksecurities.com/scrip/2026-11-26/bse_cm.csv', 'https://cdn.kotaksecurities.com/scrip/2026-11-26/nse_fo.csv', 'https://cdn.kotaksecurities.com/scrip/2026-11-26/bse_fo.csv'] } });
     }
     if (path.includes('/quotes/neosymbol/')) return json(200, quote.current);
     if (path.endsWith('/historical/details')) return json(200, candles.current);
@@ -569,5 +572,26 @@ describe('Kotak futures and options', () => {
     s.subscribe([{ mode: 1, exchangeType: 2, token: '45001' }]);
     await until(() => subs(r).length === 1);
     expect(subs(r)[0]).toEqual({ event: 'subscribeScripsLite', inputtoken: 'nse_fo|45001' });
+  });
+
+  it('loads Kotak bse_fo (SENSEX) options as BFO with exchangeType 4 and uses bse_fo for quotes/candles', async () => {
+    const BFO = [
+      'pSymbol,pSymbolName,pTrdSymbol,pOptionType,pInstType,lLotSize,lExpiryDate,dStrikePrice,dTickSize',
+      '88001,SENSEX,SENSEX26DEC80000CE,CE,OPTIDX,20,2026-12-31,8000000,5',
+      '88002,SENSEX,SENSEX26DEC80000PE,PE,OPTIDX,20,2026-12-31,8000000,5',
+    ].join('\n');
+    const f = fakeKotak({ fo: FO, bfo: BFO });
+    const link = await kotakBroker.connect(FIELDS, ctxFor(f.fetchImpl));
+    const under = link.master.fno?.underlyings('', 10).find((u) => u.name === 'SENSEX');
+    expect(under).toBeTruthy();
+    expect(under?.spot).toBe('BSE:SENSEX');
+    const rec = link.master.resolve('BFO:SENSEX31DEC2680000CE')!;
+    expect(rec).toBeTruthy();
+    expect(rec.exchange).toBe('BFO');
+    expect(rec.exchangeType).toBe(4);
+    f.quote.current = { data: [{ ltp: '412.25' }] };
+    expect(await link.ltp(rec)).toBe(412.25);
+    expect(f.seen.some((c) => c.url.includes('/quotes/neosymbol/bse_fo|88001/all'))).toBe(true);
+    link.close();
   });
 });

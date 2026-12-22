@@ -26,7 +26,8 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
  */
 export function angelOiSource(rest: AngelRest, src: TokenSource, gapMs = 1_100): OiSource {
   let cacheDay = -1;
-  const prevCache = new Map<string, number | null>(); // key = exchange|token → prev close OI (or null if broker confirmed empty)
+  const prevCache = new Map<string, number>(); // key = exchange|token → real prev close OI (never poisoned with null)
+  const retryAfter = new Map<string, number>(); // key → epoch ms before retrying an empty/failed contract
   const attempts = new Map<string, number>();
   const queued = new Set<string>();
   const queue: { exchange: string; token: string; key: string }[] = [];
@@ -38,6 +39,7 @@ export function angelOiSource(rest: AngelRest, src: TokenSource, gapMs = 1_100):
     if (d !== cacheDay) {
       cacheDay = d;
       prevCache.clear();
+      retryAfter.clear();
       attempts.clear();
       queued.clear();
       queue.length = 0;
@@ -45,21 +47,35 @@ export function angelOiSource(rest: AngelRest, src: TokenSource, gapMs = 1_100):
     }
   };
 
+  const scheduleBackoff = (key: string): void => {
+    const tries = (attempts.get(key) ?? 0) + 1;
+    attempts.set(key, tries);
+    const delayMs = Math.min(120_000, 15_000 * 2 ** Math.min(tries - 1, 3));
+    retryAfter.set(key, Date.now() + delayMs);
+  };
+
   const pump = async (): Promise<void> => {
     if (pumping) return;
     pumping = true;
     try {
-      if (gapMs > 0) await sleep(350);
+      if (gapMs > 0) await sleep(80);
       while (queue.length > 0 && Date.now() >= disabledUntil) {
         const item = queue.shift()!;
         queued.delete(item.key);
         if (prevCache.has(item.key)) continue;
+        if (Date.now() < (retryAfter.get(item.key) ?? 0)) continue;
         try {
           if (gapMs > 0) await src.bucket.take();
           const tok = await src.get();
           const v = await rest.prevCloseOi(tok, item.exchange, item.token, Date.now());
-          prevCache.set(item.key, v ?? null);
-          attempts.delete(item.key);
+          if (v !== undefined) {
+            prevCache.set(item.key, v);
+            attempts.delete(item.key);
+            retryAfter.delete(item.key);
+          } else {
+            // Do not permanently poison empty answers — retry later with gentle backoff
+            scheduleBackoff(item.key);
+          }
         } catch (e) {
           if (e instanceof BrokerError && e.kind === 'auth') {
             // Do not kill the whole broker session from a background prev-OI enrichment error; just pause prev-OI fetches briefly.
@@ -67,24 +83,15 @@ export function angelOiSource(rest: AngelRest, src: TokenSource, gapMs = 1_100):
             break;
           }
           if (e instanceof BrokerError && e.kind === 'rate') {
-            // Put back and pause briefly so normal chart/quote calls keep working smoothly
+            // Put back at front and pause briefly so normal chart/quote calls keep working smoothly
             queue.unshift(item);
             queued.add(item.key);
-            await sleep(2_000);
+            await sleep(1_500);
             continue;
           }
-          // Transient error (network / 5xx): retry up to 2 times before skipping
-          const tries = (attempts.get(item.key) ?? 0) + 1;
-          attempts.set(item.key, tries);
-          if (tries < 3) {
-            queue.push(item);
-            queued.add(item.key);
-            await sleep(600);
-          } else {
-            prevCache.set(item.key, null);
-          }
+          // Transient error (network / 5xx): back off and retry later instead of leaving permanent holes
+          scheduleBackoff(item.key);
         }
-        if (queue.length > 0) await sleep(350);
       }
     } finally {
       pumping = false;
@@ -92,12 +99,14 @@ export function angelOiSource(rest: AngelRest, src: TokenSource, gapMs = 1_100):
   };
 
   const enqueue = (items: { exchange: string; token: string; key: string }[]): void => {
-    if (Date.now() < disabledUntil) return;
+    const now = Date.now();
+    if (now < disabledUntil) return;
     // Prioritize newest visible ATM-ordered contracts at the front of the queue
     let added = false;
     for (let i = items.length - 1; i >= 0; i--) {
       const it = items[i];
       if (prevCache.has(it.key) || queued.has(it.key)) continue;
+      if (now < (retryAfter.get(it.key) ?? 0)) continue;
       queued.add(it.key);
       queue.unshift(it);
       added = true;

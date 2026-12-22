@@ -190,7 +190,7 @@ export function kotakExpiry(cell: string, nowMs: number): string | undefined {
  * get wrong, an option's strike must AGREE with the end of its trading symbol ("…24000CE") under one of the two scalings, or the row is
  * skipped and counted — HD Chart would rather show a smaller chain than label a contract with the wrong strike.
  */
-export function parseKotakFoCsv(text: string, book: DerivativeBook, nowMs: number): void {
+export function parseKotakFoCsv(text: string, book: DerivativeBook, nowMs: number, exchange: 'NFO' | 'BFO' = 'NFO'): void {
   eachCsvRow(text, (r, c) => {
     const get = (name: string): string => (c(name) >= 0 ? (r[c(name)] ?? '').trim() : '');
     const token = get('pSymbol');
@@ -206,7 +206,7 @@ export function parseKotakFoCsv(text: string, book: DerivativeBook, nowMs: numbe
     const bad = (): void => void book.skipped++;
     if (!/^\d{1,9}$/.test(token) || !underlying || !expiry || !(lot > 0) || (!isOpt && !isFut)) return bad();
     const tickSize = Number.isFinite(rawTick) && rawTick > 0 ? (rawTick >= 1 ? rawTick / 100 : rawTick) : 0.05;
-    const base = { underlying, expiry, token, tradingSymbol: trading || token, lotSize: Math.round(lot), tickSize, index: inst.endsWith('IDX') };
+    const base = { underlying, expiry, token, tradingSymbol: trading || token, lotSize: Math.round(lot), tickSize, index: inst.endsWith('IDX'), exchange };
     if (isFut) {
       book.add({ ...base, kind: 'FUT' });
       return;
@@ -234,9 +234,11 @@ async function loadMaster(ctx: ConnectContext, base: string, consumerKey: string
   };
   const load = async (seg: 'nse_cm' | 'bse_cm'): Promise<InstrumentRecord[]> => parseKotakCsv(await fileOf(seg), seg);
   const book = new DerivativeBook(ctx.now);
-  const loadFo = async (): Promise<void> => parseKotakFoCsv(await fileOf('nse_fo'), book, ctx.now());
-  const [nse, bse, fo] = await Promise.allSettled([load('nse_cm'), load('bse_cm'), loadFo()]);
-  if (fo.status === 'rejected') ctx.log.warn('Kotak futures & options file unavailable — charts for shares and indices still work', { err: safeText(fo.reason, 100) });
+  const loadFo = async (): Promise<void> => parseKotakFoCsv(await fileOf('nse_fo'), book, ctx.now(), 'NFO');
+  const loadBfo = async (): Promise<void> => parseKotakFoCsv(await fileOf('bse_fo'), book, ctx.now(), 'BFO');
+  const [nse, bse, fo, bfo] = await Promise.allSettled([load('nse_cm'), load('bse_cm'), loadFo(), loadBfo()]);
+  if (fo.status === 'rejected') ctx.log.warn('Kotak NSE futures & options file unavailable — charts for shares and indices still work', { err: safeText(fo.reason, 100) });
+  if (bfo.status === 'rejected') ctx.log.warn('Kotak BSE futures & options (SENSEX/BANKEX) file unavailable', { err: safeText(bfo.reason, 100) });
   if (nse.status === 'rejected') throw nse.reason instanceof BrokerError ? nse.reason : new BrokerError('Could not load Kotak\'s instrument list.', 'server');
   if (bse.status === 'rejected') ctx.log.warn('Kotak BSE instrument file unavailable — continuing with NSE only', { err: safeText(bse.reason, 100) });
   const list = [...kotakIndexRecords(), ...nse.value, ...(bse.status === 'fulfilled' ? bse.value : [])];

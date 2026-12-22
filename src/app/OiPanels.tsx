@@ -21,6 +21,7 @@ export function oiBaselineNote(oi: FnoOi): string {
     return oi.broker === 'angel' ? 'Loading full-day OI change (previous close)…' : 'Tracking baseline — OI change appears on next refresh (~20s).';
   }
   if (oi.prevSource === 'session' && oi.baselineAt) return `Intraday change since ${clockLabel(oi.baselineAt)} (hub baseline).`;
+  if (oi.prevPartial) return 'Loading full-day OI change (some strikes still syncing)…';
   return 'Change since previous close (full day).';
 }
 

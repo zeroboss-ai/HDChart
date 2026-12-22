@@ -115,11 +115,17 @@ export class OiService {
     const nowMs = this.now();
     const out: OiRow[] = [];
     let brokerPrev = false;
+    let totalLegs = 0;
+    let prevLegs = 0;
     const take = (id: string | undefined): OiLeg | undefined => {
       if (!id) return undefined;
       const leg = got.get(id);
       if (!leg) return undefined;
-      if (leg.prev !== undefined) brokerPrev = true;
+      totalLegs++;
+      if (leg.prev !== undefined) {
+        brokerPrev = true;
+        prevLegs++;
+      }
       return leg;
     };
     const fut = take(chain.fut?.id);
@@ -141,6 +147,7 @@ export class OiService {
           if (seen !== undefined) {
             r.ce = { ...r.ce, prev: seen };
             sessionPrev = true;
+            prevLegs++;
           } else {
             base.oi.set(`ce:${r.strike}`, r.ce.oi);
           }
@@ -150,6 +157,7 @@ export class OiService {
           if (seen !== undefined) {
             r.pe = { ...r.pe, prev: seen };
             sessionPrev = true;
+            prevLegs++;
           } else {
             base.oi.set(`pe:${r.strike}`, r.pe.oi);
           }
@@ -157,6 +165,7 @@ export class OiService {
       }
     }
     const hasPrev = brokerPrev || sessionPrev;
+    const prevPartial = hasPrev && totalLegs > 0 && prevLegs < totalLegs;
     const prevSource: 'broker' | 'session' | undefined = brokerPrev ? 'broker' : sessionPrev ? 'session' : undefined;
     const res: FnoOi = {
       underlying: chain.underlying,
@@ -168,10 +177,12 @@ export class OiService {
       ...(win.from > 0 || win.to < rows.length - 1 ? { partial: true } : {}),
       hasPrev,
       ...(prevSource ? { prevSource } : {}),
+      ...(prevPartial ? { prevPartial: true } : {}),
       ...(prevSource === 'session' && base ? { baselineAt: base.at } : {}),
     };
-    // While Angel's full-day previous-close OI is still warming up, keep cache short (3s) so real full-day OI change appears immediately.
-    this.cache.set(key, res, hasPrev || ask.broker !== 'angel' ? this.ttlMs : Math.min(this.ttlMs, 3_000));
+    // While Angel's full-day previous-close OI is still warming up (missing or partial), keep cache short (3s) so all strikes fill in fast.
+    const angelWarming = ask.broker === 'angel' && (!brokerPrev || prevPartial);
+    this.cache.set(key, res, angelWarming ? Math.min(this.ttlMs, 3_000) : this.ttlMs);
     return res;
   }
 }
