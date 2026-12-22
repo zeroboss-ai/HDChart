@@ -19,7 +19,7 @@ import { OiPage } from './OiPage';
 import { TraderPage } from './trader/TraderPage';
 import { startSmartBack } from './smartBack';
 import { activeController, brokerEpoch, controllers, data, dialog, dismissToast, mobileDraw, openSearch, page, setPage, sideTab, toasts } from './store';
-import { clearLiveState, refreshTradeStatus, restoreSavedProxy, startPaperRuntime } from './trade';
+import { clearLiveState, refreshTradeStatus, restoreSavedProxy, startPaperRuntime, syncConnectedAccounts } from './trade';
 
 function Toasts() {
   const list = toasts.value;
@@ -90,18 +90,25 @@ export function App() {
     return () => clearInterval(id);
   }, [hasLiveLists]);
 
-  // when the broker session ends, whatever was live (status, lists, mode) goes with it
-  useEffect(
-    () =>
-      data.personal.onChange(() => {
-        const phase = data.personal.state.phase;
-        if (phase === 'connected' || phase === 'idle') brokerEpoch.value++;
-        if (phase === 'connected') void refreshTradeStatus().then(() => restoreSavedProxy());
-        // only a signed-out state wipes live data: while a sign-in is in progress (or just failed) the visitor stays on the Live tab they came from
-        else if (phase === 'idle') clearLiveState();
-      }),
-    [],
-  );
+  // keep connectedAccounts synced with hub session changes, and clear live state only when all broker accounts disconnect
+  useEffect(() => {
+    syncConnectedAccounts(data.india.client.session);
+    const offClient = data.india.client.onChange(() => {
+      syncConnectedAccounts(data.india.client.session);
+    });
+    const offPersonal = data.personal.onChange(() => {
+      syncConnectedAccounts(data.india.client.session);
+      const phase = data.personal.state.phase;
+      if (phase === 'connected' || phase === 'idle') brokerEpoch.value++;
+      if (phase === 'connected') void refreshTradeStatus().then(() => restoreSavedProxy());
+      // only a signed-out state wipes live data: while a sign-in is in progress (or just failed) the visitor stays on the Live tab they came from
+      else if (phase === 'idle') clearLiveState();
+    });
+    return () => {
+      offClient();
+      offPersonal();
+    };
+  }, []);
 
   // phone Back button: peel one layer (dialog → drawing sheet → chart) and land on the watchlist before leaving the app
   useEffect(() => startSmartBack(), []);

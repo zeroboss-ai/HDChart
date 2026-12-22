@@ -2,7 +2,7 @@
 // moving. Nothing here renders. Live trading is never remembered between visits: every visit starts in Paper mode.
 
 import { signal } from '@preact/signals';
-import type { BrokerOrder, BrokerPosition, TradeStatus } from '../../shared/protocol';
+import type { BrokerOrder, BrokerPosition, ConnectedInfo, SessionInfo, TradeStatus } from '../../shared/protocol';
 import { HubHttpError } from '../data/connect';
 import { PaperBook, type PaperOrder, type PaperOrderType } from '../data/paper';
 import { ProxyStore, TradeApi } from '../data/tradeApi';
@@ -14,7 +14,7 @@ export const paperBook = new PaperBook();
 export const paperTick = signal(0);
 paperBook.onChange(() => paperTick.value++);
 
-export const tradeApi = new TradeApi(data.india.client);
+export const tradeApi = new TradeApi(data.india.client, () => getSelectedAccount()?.id);
 export const proxyStore = new ProxyStore();
 
 export type TradeMode = 'paper' | 'live';
@@ -68,6 +68,101 @@ export const tradeStatusNote = signal<'none' | 'not_connected' | 'error'>('none'
 export const liveOrders = signal<BrokerOrder[] | null>(null);
 export const livePositions = signal<BrokerPosition[] | null>(null);
 export const liveListError = signal<string | null>(null);
+
+// ------------------------------------------------------------------------------------------------ multi-account broker selection
+
+const TRADE_ACCOUNT_KEY = 'hdc.trade.account.v1';
+
+interface SavedAccountPref {
+  id?: string;
+  label?: string;
+}
+
+function loadAccountPref(): SavedAccountPref {
+  try {
+    const raw = localStorage.getItem(TRADE_ACCOUNT_KEY);
+    if (!raw) return {};
+    const j = JSON.parse(raw) as { id?: unknown; label?: unknown };
+    return {
+      ...(typeof j.id === 'string' ? { id: j.id } : {}),
+      ...(typeof j.label === 'string' ? { label: j.label } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+function saveAccountPref(pref: SavedAccountPref): void {
+  try {
+    localStorage.setItem(TRADE_ACCOUNT_KEY, JSON.stringify(pref));
+  } catch {
+    /* private window: choice lasts until tab closes */
+  }
+}
+
+const initialAcctPref = loadAccountPref();
+/** all currently connected broker accounts (from hub session) */
+export const connectedAccounts = signal<ConnectedInfo[]>([]);
+/** sticky selected broker account id (for orders, basket execution, and positions) */
+export const selectedAccountId = signal<string | null>(initialAcctPref.id ?? null);
+/** sticky selected broker account label (re-matches the same account after a reconnect / server restart) */
+export const selectedAccountLabel = signal<string | null>(initialAcctPref.label ?? null);
+
+/** pure helper: resolve the active execution account from the list using saved id, then saved label, then first account */
+export function pickAccount(list: readonly ConnectedInfo[], prefId: string | null, prefLabel: string | null): ConnectedInfo | undefined {
+  if (list.length === 0) return undefined;
+  if (prefId) {
+    const byId = list.find((a) => a.id === prefId);
+    if (byId) return byId;
+  }
+  if (prefLabel) {
+    const target = prefLabel.toLowerCase();
+    const byLabel = list.find((a) => a.label.toLowerCase() === target);
+    if (byLabel) return byLabel;
+  }
+  return list[0];
+}
+
+/** pure helper: return accounts with the selected/last-used account placed FIRST (on top of the dropdown) */
+export function orderAccountsWithSelected(list: readonly ConnectedInfo[], selected: ConnectedInfo | undefined): ConnectedInfo[] {
+  if (!selected) return [...list];
+  const selKey = selected.id ?? selected.label;
+  return [selected, ...list.filter((a) => (a.id ?? a.label) !== selKey)];
+}
+
+export function getSelectedAccount(): ConnectedInfo | undefined {
+  return pickAccount(connectedAccounts.value, selectedAccountId.value, selectedAccountLabel.value);
+}
+
+export function getOrderedAccounts(): ConnectedInfo[] {
+  const list = connectedAccounts.value;
+  return orderAccountsWithSelected(list, pickAccount(list, selectedAccountId.value, selectedAccountLabel.value));
+}
+
+/** update connected accounts whenever hub session refreshes */
+export function syncConnectedAccounts(session: SessionInfo | null | undefined): void {
+  const list: ConnectedInfo[] = session?.accounts && session.accounts.length > 0 ? session.accounts : session?.connected ? [session.connected] : [];
+  connectedAccounts.value = list;
+  const pick = pickAccount(list, selectedAccountId.peek(), selectedAccountLabel.peek());
+  if (pick?.id && selectedAccountId.peek() !== pick.id) {
+    selectedAccountId.value = pick.id;
+    selectedAccountLabel.value = pick.label;
+    saveAccountPref({ id: pick.id, label: pick.label });
+  }
+}
+
+/** user picked a broker account for execution — remembered on this device and shown first next time */
+export function setSelectedAccount(acc: ConnectedInfo): void {
+  const id = acc.id ?? null;
+  selectedAccountId.value = id;
+  selectedAccountLabel.value = acc.label;
+  saveAccountPref({ ...(id ? { id } : {}), label: acc.label });
+  liveOrders.value = null;
+  livePositions.value = null;
+  liveListError.value = null;
+  void refreshTradeStatus(id ?? undefined).then(() => restoreSavedProxy(id ?? undefined));
+  void refreshLiveLists(id ?? undefined);
+}
 
 /** last known price per symbol id, from the quote streams the paper runtime and the ticket watch */
 export const lastPrices = signal<Record<string, number>>({});
@@ -128,10 +223,11 @@ let statusApplied = 0;
  * callers asking at once is normal: the sign-in finishing and the Connect screen opening. Dropping the first answer left
  * restoreSavedProxy looking at an empty status, and the saved static IP was not put back.)
  */
-export async function refreshTradeStatus(): Promise<TradeStatus | null> {
+export async function refreshTradeStatus(accountId?: string): Promise<TradeStatus | null> {
+  const targetId = accountId ?? getSelectedAccount()?.id;
   const my = ++statusSeq;
   try {
-    const s = await tradeApi.status();
+    const s = await tradeApi.status(targetId);
     if (my > statusApplied) {
       statusApplied = my;
       tradeStatus.value = s;
@@ -149,53 +245,65 @@ export async function refreshTradeStatus(): Promise<TradeStatus | null> {
 }
 
 let liveInFlight: Promise<void> | null = null;
-export function refreshLiveLists(): Promise<void> {
-  if (liveInFlight) return liveInFlight;
-  liveInFlight = (async () => {
-    const [o, p] = await Promise.allSettled([tradeApi.orders(), tradeApi.positions()]);
+let liveInFlightId: string | undefined;
+export function refreshLiveLists(accountId?: string): Promise<void> {
+  const targetId = accountId ?? getSelectedAccount()?.id;
+  if (liveInFlight && liveInFlightId === targetId) return liveInFlight;
+  const p = (async () => {
+    const [o, pos] = await Promise.allSettled([tradeApi.orders(targetId), tradeApi.positions(targetId)]);
+    // Ignore stale response if the user switched to another broker account while this request was in flight
+    if ((getSelectedAccount()?.id ?? targetId) !== targetId) return;
     if (o.status === 'fulfilled') liveOrders.value = o.value;
-    if (p.status === 'fulfilled') {
-      const sorted = [...p.value].sort((a, b) => a.ticker.localeCompare(b.ticker) || (a.product ?? '').localeCompare(b.product ?? '') || (a.sym ?? '').localeCompare(b.sym ?? ''));
+    if (pos.status === 'fulfilled') {
+      const sorted = [...pos.value].sort((a, b) => a.ticker.localeCompare(b.ticker) || (a.product ?? '').localeCompare(b.product ?? '') || (a.sym ?? '').localeCompare(b.sym ?? ''));
       const prev = livePositions.peek();
       if (!prev || JSON.stringify(prev) !== JSON.stringify(sorted)) {
         livePositions.value = sorted;
       }
     }
-    const fail = o.status === 'rejected' ? o.reason : p.status === 'rejected' ? p.reason : null;
+    const fail = o.status === 'rejected' ? o.reason : pos.status === 'rejected' ? pos.reason : null;
     liveListError.value = fail ? errText(fail) : null;
   })().finally(() => {
-    liveInFlight = null;
+    if (liveInFlight === p) {
+      liveInFlight = null;
+      liveInFlightId = undefined;
+    }
   });
-  return liveInFlight;
+  liveInFlight = p;
+  liveInFlightId = targetId;
+  return p;
 }
 
 /**
  * After a broker sign-in: put the saved static-IP proxy back on the hub (it lives in the hub's memory only) and check it, so the
  * visitor starts from "ready" rather than from a blank form. It never arms live trading — that is always a deliberate step.
  */
-let restoring: Promise<void> | null = null;
-export function restoreSavedProxy(): Promise<void> {
-  if (restoring) return restoring; // the tab opening and the sign-in finishing can both ask at once
+let restoringFor = new Set<string>();
+export function restoreSavedProxy(accountId?: string): Promise<void> {
+  const targetId = accountId ?? getSelectedAccount()?.id;
+  const key = targetId ?? '__default__';
+  if (restoringFor.has(key)) return Promise.resolve();
   const s = tradeStatus.peek();
   if (!s || !s.enabled || !s.supported || s.proxy) return Promise.resolve();
   const saved = proxyStore.load();
   if (!saved) return Promise.resolve();
-  restoring = (async () => {
+  restoringFor.add(key);
+  return (async () => {
     try {
-      await tradeApi.setProxy(saved);
-      await tradeApi.checkIp();
+      await tradeApi.setProxy(saved, targetId);
+      await tradeApi.checkIp(targetId);
     } catch {
       /* the Live setup shows the real state; a failed restore must not be loud */
     }
-    await refreshTradeStatus();
+    await refreshTradeStatus(targetId);
   })().finally(() => {
-    restoring = null;
+    restoringFor.delete(key);
   });
-  return restoring;
 }
 
 /** forget everything live when the broker session ends */
 export function clearLiveState(): void {
+  connectedAccounts.value = [];
   tradeStatus.value = null;
   tradeStatusNote.value = 'not_connected';
   liveOrders.value = null;

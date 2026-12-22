@@ -328,42 +328,62 @@ export class HubClient {
   }
 
   /**
-   * Sign this browser in to a broker through the hub. On success the hub sets a session cookie; the socket is re-opened so the
-   * cookie takes effect, and the session is refreshed. Throws ConnectError with the hub's own words on failure.
+   * Sign this browser in to a broker account through the hub. Multiple accounts (same or different brokers) stay connected
+   * together; existing accounts remain live. On success the socket re-opens only if this became the primary feed account.
    */
-  async connect(broker: string, fields: Record<string, string>): Promise<ConnectedInfo> {
+  async connect(broker: string, fields: Record<string, string>, alias?: string): Promise<ConnectedInfo> {
     let res: Response;
     try {
       res = await this.fetchImpl(this.base + '/api/in/connect', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         credentials: this.base ? 'include' : 'same-origin',
-        body: JSON.stringify({ broker, fields }),
+        body: JSON.stringify({ broker, fields, ...(alias ? { alias } : {}) }),
       });
     } catch {
       throw new ConnectError('Could not reach the HD Chart server. Check your connection and try again.', 'network', 0);
     }
-    let body: { connected?: ConnectedInfo; error?: string; message?: string } = {};
+    let body: { connected?: ConnectedInfo; accounts?: ConnectedInfo[]; error?: string; message?: string } = {};
     try {
       body = (await res.json()) as typeof body;
     } catch {
       /* not JSON */
     }
     if (!res.ok || !body.connected) throw new ConnectError(body.message ?? `The server refused the sign-in (${res.status}).`, body.error ?? 'error', res.status);
+    const prevPrimary = this.session?.connected?.id;
     await this.refreshSession();
-    this.socket.forceReconnect();
+    const nextPrimary = this.session?.connected?.id;
+    if (!prevPrimary || prevPrimary !== nextPrimary) this.socket.forceReconnect();
     return body.connected;
   }
 
-  /** end this browser's broker session on the hub (the saved details on this device are NOT touched) */
-  async disconnect(): Promise<void> {
+  /** end one broker account (when `accountId` is given) or all broker accounts for this browser (saved device details stay untouched) */
+  async disconnect(accountId?: string): Promise<void> {
+    const prevPrimary = this.session?.connected?.id;
     try {
-      await this.fetchImpl(this.base + '/api/in/disconnect', { method: 'POST', credentials: this.base ? 'include' : 'same-origin' });
+      await this.fetchImpl(this.base + '/api/in/disconnect', {
+        method: 'POST',
+        headers: accountId ? { 'content-type': 'application/json' } : undefined,
+        credentials: this.base ? 'include' : 'same-origin',
+        ...(accountId ? { body: JSON.stringify({ accountId }) } : {}),
+      });
     } catch {
       /* the cookie may already be gone; refresh below shows the truth */
     }
     await this.refreshSession();
+    if (!accountId || prevPrimary === accountId || !this.session?.connected) this.socket.forceReconnect();
+  }
+
+  /** switch which connected account feeds live charts and option chains */
+  async setActiveAccount(accountId: string): Promise<ConnectedInfo | undefined> {
+    const res = await this.json<{ connected: ConnectedInfo; accounts: ConnectedInfo[] }>('/api/in/account/active', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ accountId }),
+    });
+    await this.refreshSession();
     this.socket.forceReconnect();
+    return res.connected;
   }
 
   subscribeTicks(sym: string, cb: (t: IndiaTick) => void): Unsubscribe {

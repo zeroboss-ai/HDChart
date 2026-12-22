@@ -14,7 +14,19 @@ import { barMax, byStrike, clockLabel, maxPain as maxPainOf, peakStrike } from '
 import { workspace } from '../state/workspace';
 import { chainTarget, data, dialog, sideTab, toast, useSymbol } from './store';
 import { TradePanel } from './Trade.tsx';
-import { errText, paperBook, refreshLiveLists, refreshTradeStatus, tradeApi, tradeMode, tradeStatus } from './trade';
+import {
+  connectedAccounts,
+  errText,
+  getOrderedAccounts,
+  getSelectedAccount,
+  paperBook,
+  refreshLiveLists,
+  refreshTradeStatus,
+  setSelectedAccount,
+  tradeApi,
+  tradeMode,
+  tradeStatus,
+} from './trade';
 import { Trouble, Underlyings, problemOf, useOiFeed, useOiUnit, type Problem } from './fnoShared';
 import { OiCell, OiChart, OiChartControls, OiSummary, oiBaselineNote, type OiMode } from './OiPanels';
 import { Dialog } from './ui';
@@ -174,7 +186,13 @@ export function useBasket(chain: { underlying: string; expiry: string } | null, 
     }
     setExecuting(true);
     try {
-      const st = await refreshTradeStatus();
+      const targetAcc = getSelectedAccount();
+      const targetId = targetAcc?.id;
+      if (connectedAccounts.value.length === 0) {
+        toast('No broker connected', 'Connect a broker account first.', 'warn', 8000);
+        return;
+      }
+      const st = await refreshTradeStatus(targetId);
       if (!st?.enabled) {
         toast('Live trading unavailable', 'Live orders are switched off on this server.', 'warn', 8000);
         return;
@@ -183,7 +201,7 @@ export function useBasket(chain: { underlying: string; expiry: string } | null, 
         toast('Static IP required', st.networkMessage ?? 'Configure your static IP in Connect.', 'warn', 8000);
         return;
       }
-      if (!st.armed) await tradeApi.arm(true, true);
+      if (!st.armed) await tradeApi.arm(true, true, targetId);
       const okIds: string[] = [];
       const errors: string[] = [];
       for (const l of basketOrdered) {
@@ -204,7 +222,7 @@ export function useBasket(chain: { underlying: string; expiry: string } | null, 
           sendPx = roundTick(ltp);
         }
         try {
-          await tradeApi.place({ sym: l.id, side: l.side, qty: l.lots * l.lot, price: sendPx, product: basketProduct });
+          await tradeApi.place({ sym: l.id, side: l.side, qty: l.lots * l.lot, price: sendPx, product: basketProduct }, targetId);
           okIds.push(l.id);
         } catch (e) {
           errors.push(`${strikeLabel(l.strike)} ${l.right}: ${errText(e)}`);
@@ -216,20 +234,21 @@ export function useBasket(chain: { underlying: string; expiry: string } | null, 
           for (const id of okIds) next.delete(id);
           return next;
         });
-        void refreshLiveLists();
+        void refreshLiveLists(targetId);
       }
+      const who = targetAcc?.label ? ` · ${targetAcc.label}` : '';
       if (errors.length === 0) {
-        toast('Basket executed (Live)', `${okIds.length} leg${okIds.length === 1 ? '' : 's'} sent to broker (BUY first)`, 'info', 8000);
+        toast(`Basket executed (Live${who})`, `${okIds.length} leg${okIds.length === 1 ? '' : 's'} sent to broker (BUY first)`, 'info', 8000);
         setBasketOpen(false);
         setBasketLimits({});
       } else {
-        toast(`Basket: ${okIds.length} sent, ${errors.length} failed`, errors.join(' · '), 'warn', 10000);
+        toast(`Basket${who}: ${okIds.length} sent, ${errors.length} failed`, errors.join(' · '), 'warn', 10000);
       }
     } catch (e) {
       toast('Basket failed', errText(e), 'error', 8000);
     } finally {
       setExecuting(false);
-      void refreshTradeStatus();
+      void refreshTradeStatus(getSelectedAccount()?.id);
     }
   };
 
@@ -311,8 +330,36 @@ export function useBasket(chain: { underlying: string; expiry: string } | null, 
           </div>
         </div>
 
-        {tradeMode.value === 'live' && basketType === 'MARKET' ? (
-          <div class="sp-note">Live MKT sends marketable limit at LTP (broker API requires limit orders).</div>
+        {tradeMode.value === 'live' ? (
+          <div class="sp-acct-row">
+            <label class="sp-field sp-acct">
+              <span>Broker Account</span>
+              {getOrderedAccounts().length > 0 ? (
+                <select
+                  class="select"
+                  value={getSelectedAccount()?.id ?? getOrderedAccounts()[0]?.id ?? ''}
+                  disabled={executing}
+                  data-testid="basket-account"
+                  onChange={(e) => {
+                    const id = (e.currentTarget as HTMLSelectElement).value;
+                    const hit = connectedAccounts.value.find((a) => a.id === id);
+                    if (hit) setSelectedAccount(hit);
+                  }}
+                >
+                  {getOrderedAccounts().map((a) => (
+                    <option key={a.id ?? a.label} value={a.id ?? ''}>
+                      {a.label}
+                      {a.tradeSupported === false ? ' (data only)' : ''}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <button type="button" class="btn sm sp-conn-btn" onClick={() => (dialog.value = 'connect')}>
+                  Connect broker account
+                </button>
+              )}
+            </label>
+          </div>
         ) : null}
 
         <div class="sp-legs">

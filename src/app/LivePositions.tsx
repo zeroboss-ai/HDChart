@@ -8,7 +8,10 @@ import type { BrokerPosition, HubSymbol } from '../../shared/protocol';
 import { formatPrice } from '../chart/format';
 import { brokerEpoch, data, toast } from './store';
 import {
+  connectedAccounts,
   errText,
+  getOrderedAccounts,
+  getSelectedAccount,
   lastPrices,
   liveListError,
   liveOrders,
@@ -17,6 +20,7 @@ import {
   paperTick,
   refreshLiveLists,
   refreshTradeStatus,
+  setSelectedAccount,
   tradeApi,
   tradeMode,
   tradeStatus,
@@ -162,12 +166,16 @@ export function LivePositions() {
   const [query, setQuery] = useState('');
   const resolved = usePositionQuotes(live);
 
+  const activeAcct = getSelectedAccount();
+  const orderedAccts = getOrderedAccounts();
+
   // Fetch & keep live positions refreshed while visible
   const refreshNow = async (): Promise<void> => {
     setRefreshing(true);
     try {
-      await refreshTradeStatus();
-      await refreshLiveLists();
+      const targetId = getSelectedAccount()?.id;
+      await refreshTradeStatus(targetId);
+      await refreshLiveLists(targetId);
     } finally {
       setRefreshing(false);
     }
@@ -176,10 +184,10 @@ export function LivePositions() {
   useEffect(() => {
     void refreshNow();
     const id = setInterval(() => {
-      if (!document.hidden) void refreshLiveLists();
+      if (!document.hidden) void refreshLiveLists(getSelectedAccount()?.id);
     }, 10_000);
     return () => clearInterval(id);
-  }, [epoch]);
+  }, [epoch, activeAcct?.id]);
 
   const symIdOf = (p: BrokerPosition): string | undefined => p.sym ?? resolved.get(p.ticker)?.id;
 
@@ -295,7 +303,9 @@ export function LivePositions() {
         toast('Contract not found', `Could not match ${ticket.pos.ticker} in broker symbol list.`, 'warn', 8000);
         return;
       }
-      const st = await refreshTradeStatus();
+      const targetAcc = getSelectedAccount();
+      const targetId = targetAcc?.id;
+      const st = await refreshTradeStatus(targetId);
       if (!st?.enabled) {
         toast('Live trading unavailable', 'Live orders are switched off on this server.', 'warn', 8000);
         return;
@@ -304,7 +314,7 @@ export function LivePositions() {
         toast('Static IP required', st.networkMessage ?? 'Configure your static IP in Connect.', 'warn', 8000);
         return;
       }
-      if (!st.armed) await tradeApi.arm(true, true);
+      if (!st.armed) await tradeApi.arm(true, true, targetId);
       let price: number;
       if (ticket.type === 'LIMIT') {
         const parsed = Number(ticket.limit);
@@ -321,15 +331,15 @@ export function LivePositions() {
         }
         price = roundTick(ltp);
       }
-      await tradeApi.place({ sym: symId, side: ticket.side, qty: ticket.qty, price, product: ticket.product });
+      await tradeApi.place({ sym: symId, side: ticket.side, qty: ticket.qty, price, product: ticket.product }, targetId);
       toast(
-        `${ticket.action === 'EXIT' ? 'Exit' : 'Add'} order sent`,
+        `${ticket.action === 'EXIT' ? 'Exit' : 'Add'} order sent${targetAcc?.label ? ` · ${targetAcc.label}` : ''}`,
         `${ticket.side} ${ticket.qty} ${ticket.pos.ticker} @ ₹${formatPrice(price, 2)}`,
         'info',
         7000,
       );
       setTicket(null);
-      void refreshLiveLists();
+      void refreshLiveLists(targetId);
     } catch (e) {
       toast('Order failed', errText(e), 'error', 8000);
     } finally {
@@ -337,11 +347,32 @@ export function LivePositions() {
     }
   };
 
-  const connected = data.personal.state.phase === 'connected';
-  const brokerLabel = connected ? data.personal.state.broker : tradeStatus.value?.broker;
+  const connected = data.personal.state.phase === 'connected' || orderedAccts.length > 0;
+  const brokerLabel = activeAcct?.label ?? (connected ? data.personal.state.broker : tradeStatus.value?.broker);
 
   return (
     <div class="lp-wrap" data-testid="tm-live-positions-wrap">
+      {orderedAccts.length > 1 ? (
+        <div class="lp-acct-bar">
+          <select
+            class="select lp-acct-sel"
+            aria-label="Broker account"
+            data-testid="lp-account-select"
+            value={activeAcct?.id ?? orderedAccts[0]?.id ?? ''}
+            onChange={(e) => {
+              const id = (e.currentTarget as HTMLSelectElement).value;
+              const hit = connectedAccounts.value.find((a) => a.id === id);
+              if (hit) setSelectedAccount(hit);
+            }}
+          >
+            {orderedAccts.map((a) => (
+              <option key={a.id ?? a.label} value={a.id ?? ''}>
+                {a.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
       <div class="lp-head">
         <div class="lp-summary">
           <span class="lp-k">Broker P&amp;L</span>
@@ -585,7 +616,29 @@ export function LivePositions() {
               </div>
             ) : null}
           </div>
-          {ticket.type === 'MARKET' ? <div class="sp-note">Live MKT sends marketable limit at current LTP.</div> : null}
+          {orderedAccts.length > 0 ? (
+            <label class="sp-field sp-acct">
+              <span>Broker Account</span>
+              <select
+                class="select"
+                value={activeAcct?.id ?? orderedAccts[0]?.id ?? ''}
+                disabled={busy}
+                data-testid="lp-pop-account"
+                onChange={(e) => {
+                  const id = (e.currentTarget as HTMLSelectElement).value;
+                  const hit = connectedAccounts.value.find((a) => a.id === id);
+                  if (hit) setSelectedAccount(hit);
+                }}
+              >
+                {orderedAccts.map((a) => (
+                  <option key={a.id ?? a.label} value={a.id ?? ''}>
+                    {a.label}
+                    {a.tradeSupported === false ? ' (data only)' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
           <div class="sp-foot">
             <button type="button" class="btn sp-clear" onClick={() => setTicket(null)}>
               Cancel

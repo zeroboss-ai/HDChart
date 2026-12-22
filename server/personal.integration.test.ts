@@ -485,3 +485,58 @@ describe('Angel One through "connect your own broker" (against the mock broker)'
     expect(r.text).not.toContain('9999');
   });
 });
+
+describe('multiple broker accounts in one browser session', () => {
+  it('keeps multiple accounts of the same broker alive, switches chart feed, routes trade by accountId, and disconnects individually', async () => {
+    const { port } = await setup({ TRADING_ENABLED: '1', TRADE_ALLOW_DIRECT: '1' });
+
+    const c1 = await req(port, 'POST', '/api/in/connect', { body: { ...connectBody(), alias: 'Main' } });
+    expect(c1.status).toBe(200);
+    const cookie1 = cookieOf(c1);
+    const b1 = c1.json<{ connected: { id: string; label: string }; accounts: Array<{ id: string; label: string; active: boolean }> }>();
+    expect(b1.accounts).toHaveLength(1);
+    expect(b1.connected.label).toBe('Groww · Main');
+
+    const c2 = await req(port, 'POST', '/api/in/connect', { headers: { cookie: cookie1 }, body: { ...connectBody(), alias: 'HUF' } });
+    expect(c2.status).toBe(200);
+    const cookie2 = cookieOf(c2);
+    const b2 = c2.json<{ connected: { id: string; label: string }; accounts: Array<{ id: string; label: string; active: boolean }> }>();
+    expect(b2.accounts).toHaveLength(2);
+    expect(b2.accounts.map((a) => a.label)).toEqual(['Groww · Main', 'Groww · HUF']);
+    expect(b2.accounts[0].active).toBe(true);
+    expect(b2.accounts[1].active).toBe(false);
+
+    // Connect a third generic Groww account with no alias — kept separately too
+    const c3 = await req(port, 'POST', '/api/in/connect', { headers: { cookie: cookie2 }, body: connectBody() });
+    expect(c3.status).toBe(200);
+    const cookie3 = cookieOf(c3);
+    const b3 = c3.json<{ accounts: Array<{ id: string; label: string }> }>();
+    expect(b3.accounts).toHaveLength(3);
+
+    const [a1, a2, a3] = b3.accounts;
+    // Trade routes target each account independently via X-HDC-Account
+    const st2 = (await req(port, 'GET', '/api/in/trade/status', { headers: { cookie: cookie3, 'x-hdc-account': a2.id } })).json<{ accountId: string; label: string }>();
+    expect(st2).toMatchObject({ accountId: a2.id, label: 'Groww · HUF' });
+    const bad = await req(port, 'GET', '/api/in/trade/status', { headers: { cookie: cookie3, 'x-hdc-account': 'not-mine' } });
+    expect(bad.status).toBe(401);
+
+    // Switch primary feed to account #2
+    const sw = await req(port, 'POST', '/api/in/account/active', { headers: { cookie: cookie3 }, body: { accountId: a2.id } });
+    expect(sw.status).toBe(200);
+    const cookieSw = cookieOf(sw);
+    expect(sw.json<{ connected: { id: string }; accounts: Array<{ id: string }> }>().connected.id).toBe(a2.id);
+    expect(sw.json<{ accounts: Array<{ id: string }> }>().accounts.map((x) => x.id)).toEqual([a2.id, a1.id, a3.id]);
+
+    // Disconnect only account #1 — #2 and #3 remain live
+    const d1 = await req(port, 'POST', '/api/in/disconnect', { headers: { cookie: cookieSw }, body: { accountId: a1.id } });
+    expect(d1.status).toBe(204);
+    const cookieAfter1 = cookieOf(d1);
+    const sess = (await req(port, 'GET', '/api/in/session', { headers: { cookie: cookieAfter1 } })).json<{ accounts: Array<{ id: string }> }>();
+    expect(sess.accounts.map((x) => x.id)).toEqual([a2.id, a3.id]);
+
+    // Disconnect without accountId clears all remaining accounts
+    const dall = await req(port, 'POST', '/api/in/disconnect', { headers: { cookie: cookieAfter1 } });
+    expect(dall.status).toBe(204);
+    expect(String(dall.headers['set-cookie'])).toMatch(/zt_ps=;.*Max-Age=0/);
+  });
+});

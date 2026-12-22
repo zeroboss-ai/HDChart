@@ -17,8 +17,9 @@ export interface PersonalHub {
   readonly session: SessionInfo | null;
   onChange(cb: () => void): () => void;
   brokers(): Promise<{ enabled: boolean; brokers: BrokerInfo[] }>;
-  connect(broker: string, fields: Record<string, string>): Promise<ConnectedInfo>;
-  disconnect(): Promise<void>;
+  connect(broker: string, fields: Record<string, string>, alias?: string): Promise<ConnectedInfo>;
+  disconnect(accountId?: string): Promise<void>;
+  setActiveAccount?(accountId: string): Promise<ConnectedInfo | undefined>;
 }
 
 export type PersonalPhase =
@@ -44,6 +45,8 @@ export interface SignInOptions {
   remember: boolean;
   /** encrypt the saved details with this passphrase (never stored) */
   passphrase?: string;
+  /** optional user nickname for distinguishing multiple accounts of the same broker */
+  alias?: string;
 }
 
 export interface SignInResult {
@@ -221,9 +224,9 @@ export class PersonalLogin {
       const fields = await toRequestFields(info, values, this.now());
       let connected: ConnectedInfo;
       try {
-        connected = await this.hub.connect(info.id, fields);
+        connected = await this.hub.connect(info.id, fields, opts.alias?.trim() || undefined);
       } catch (e) {
-        this.set({ phase: 'idle' });
+        this.set({ phase: this.hub.session?.connected ? 'connected' : 'idle', broker: this.hub.session?.connected?.broker });
         throw e;
       }
       let saved: boolean | null = null;
@@ -254,11 +257,25 @@ export class PersonalLogin {
     if (this.state.phase === 'failed' || this.state.phase === 'rejected') throw new Error(this.state.message ?? 'Sign-in failed.');
   }
 
-  /** end the broker session on the server. Saved details stay on this device, but nothing signs in again by itself this visit. */
-  async signOut(): Promise<void> {
-    this.halted = true;
-    await this.hub.disconnect();
-    this.set({ phase: 'idle' });
+  /** end one broker account (when `accountId` is given) or all broker accounts. Saved details stay on this device. */
+  async signOut(accountId?: string): Promise<void> {
+    if (!accountId) this.halted = true;
+    await this.hub.disconnect(accountId);
+    const next = this.hub.session?.connected;
+    if (next) {
+      this.set({ phase: 'connected', broker: next.broker });
+    } else {
+      this.halted = true;
+      this.set({ phase: 'idle' });
+    }
+  }
+
+  /** switch which connected broker account feeds live market data / charts */
+  async setActive(accountId: string): Promise<void> {
+    if (!this.hub.setActiveAccount) return;
+    await this.hub.setActiveAccount(accountId);
+    const next = this.hub.session?.connected;
+    if (next) this.set({ phase: 'connected', broker: next.broker });
   }
 
   /** remove the saved details for a broker from this device */

@@ -58,13 +58,23 @@ export interface BrokerInfo {
 export interface ConnectRequest {
   broker: BrokerId;
   fields: Record<string, string>;
+  /** optional user-chosen label for distinguishing multiple accounts of the same broker (e.g. "Main", "HUF") */
+  alias?: string;
 }
 
 export interface ConnectedInfo {
+  /** server-generated opaque public account id (distinct from the HttpOnly session cookie secret) */
+  id?: string;
   broker: BrokerId;
   name: string;
-  /** short, secret-free description, e.g. "Upstox · analytics token" */
+  /** short, secret-free description, e.g. "Kotak Neo · ABC12" or "Kotak Neo · Main" */
   label: string;
+  /** optional user nickname */
+  alias?: string;
+  /** true for the account currently feeding live market data / charts */
+  active?: boolean;
+  /** true when order placement is supported for this broker adapter */
+  tradeSupported?: boolean;
   /** UNIX ms when this login is known to end, if the broker says */
   expiresAt?: number;
   /** 'stream' = broker pushes every tick; 'polled' = prices are asked for every second or so (near-live) */
@@ -88,8 +98,10 @@ export interface SessionInfo {
   mock?: boolean;
   /** visitors may connect their own broker account (POST /api/in/connect) */
   personalLogin?: boolean;
-  /** the broker this browser is connected to right now */
+  /** the broker this browser is connected to right now (primary feed account) */
   connected?: ConnectedInfo;
+  /** all broker accounts connected in this browser session (primary feed account first) */
+  accounts?: ConnectedInfo[];
   /** this server also offers the free, delayed public feed (no login). Forex always comes from it. */
   public?: PublicFeedInfo;
   /** 'public' = this browser's Indian prices come from the free delayed feed (no broker connected) */
@@ -351,6 +363,10 @@ export interface DefaultIpInfo {
 }
 
 export interface TradeStatus {
+  /** server-generated opaque public account id this status belongs to */
+  accountId?: string;
+  /** display label of the broker account this status belongs to */
+  label?: string;
   /** the server operator switched order placing on (TRADING_ENABLED=1) */
   enabled: boolean;
   /** this broker's order code exists */

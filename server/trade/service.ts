@@ -9,6 +9,7 @@
 
 import type { BrokerOrder, BrokerPosition, DefaultIpInfo, EgressResult, OrderRequest, TradeCheckResult, TradePlaced, TradeStatus } from '../../shared/protocol';
 import { BrokerError } from '../brokers/errors';
+import { getBroker } from '../brokers/registry';
 import type { HubConfig } from '../config';
 import type { PersonalSession } from '../personal';
 import { safeText, type Logger } from '../util/log';
@@ -79,7 +80,10 @@ export class TradeService {
     const x = this.state(s);
     const nr = x.net.notReady();
     const info = x.net.info;
+    const bName = getBroker(s.link.broker)?.info.name ?? s.link.broker;
     const out: TradeStatus = {
+      accountId: s.accountId,
+      label: s.alias ? `${bName} · ${s.alias}` : s.link.label,
       enabled: this.t.enabled,
       supported: !!s.link.trade,
       broker: s.link.broker,

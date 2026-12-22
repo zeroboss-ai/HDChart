@@ -9,24 +9,36 @@ export interface TradeTransport {
   json<T>(path: string, init?: RequestInit): Promise<T>;
 }
 
-const post = (body?: unknown): RequestInit => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) });
+const acctHeaders = (accountId?: string): Record<string, string> => (accountId ? { 'X-HDC-Account': accountId } : {});
+const get = (accountId?: string): RequestInit | undefined => (accountId ? { headers: acctHeaders(accountId) } : undefined);
+const post = (body?: unknown, accountId?: string): RequestInit => ({
+  method: 'POST',
+  headers: { 'content-type': 'application/json', ...acctHeaders(accountId) },
+  body: JSON.stringify(body ?? {}),
+});
 
 export class TradeApi {
-  constructor(private readonly t: TradeTransport) {}
-  status = (): Promise<TradeStatus> => this.t.json<TradeStatus>('/api/in/trade/status');
-  setProxy = (url: string): Promise<TradeStatus> => this.t.json<TradeStatus>('/api/in/trade/proxy', post({ url }));
-  clearProxy = (): Promise<TradeStatus> => this.t.json<TradeStatus>('/api/in/trade/proxy/clear', post());
-  checkIp = (): Promise<EgressResult> => this.t.json<EgressResult>('/api/in/trade/ip-check', post());
-  /** the IP the internet sees for the hub when no proxy is used (needs a broker sign-in, not trading switched on) */
-  defaultIp = (): Promise<DefaultIpInfo> => this.t.json<DefaultIpInfo>('/api/in/trade/default-ip');
-  arm = (armed: boolean, confirm: boolean): Promise<TradeStatus> => this.t.json<TradeStatus>('/api/in/trade/arm', post({ armed, confirm }));
-  check = (order: OrderRequest): Promise<TradeCheckResult> => this.t.json<TradeCheckResult>('/api/in/trade/check', post({ order }));
-  place = (order: OrderRequest): Promise<TradePlaced> => this.t.json<TradePlaced>('/api/in/trade/order', post({ order }));
-  async cancel(orderId: string): Promise<void> {
-    await this.t.json<void>('/api/in/trade/cancel', post({ orderId }));
+  constructor(
+    private readonly t: TradeTransport,
+    private readonly defaultAccount?: () => string | undefined,
+  ) {}
+  private acct(accountId?: string): string | undefined {
+    return accountId ?? this.defaultAccount?.();
   }
-  orders = async (): Promise<BrokerOrder[]> => (await this.t.json<{ orders: BrokerOrder[] }>('/api/in/trade/orders')).orders;
-  positions = async (): Promise<BrokerPosition[]> => (await this.t.json<{ positions: BrokerPosition[] }>('/api/in/trade/positions')).positions;
+  status = (accountId?: string): Promise<TradeStatus> => this.t.json<TradeStatus>('/api/in/trade/status', get(this.acct(accountId)));
+  setProxy = (url: string, accountId?: string): Promise<TradeStatus> => this.t.json<TradeStatus>('/api/in/trade/proxy', post({ url }, this.acct(accountId)));
+  clearProxy = (accountId?: string): Promise<TradeStatus> => this.t.json<TradeStatus>('/api/in/trade/proxy/clear', post(undefined, this.acct(accountId)));
+  checkIp = (accountId?: string): Promise<EgressResult> => this.t.json<EgressResult>('/api/in/trade/ip-check', post(undefined, this.acct(accountId)));
+  /** the IP the internet sees for the hub when no proxy is used (needs a broker sign-in, not trading switched on) */
+  defaultIp = (accountId?: string): Promise<DefaultIpInfo> => this.t.json<DefaultIpInfo>('/api/in/trade/default-ip', get(this.acct(accountId)));
+  arm = (armed: boolean, confirm: boolean, accountId?: string): Promise<TradeStatus> => this.t.json<TradeStatus>('/api/in/trade/arm', post({ armed, confirm }, this.acct(accountId)));
+  check = (order: OrderRequest, accountId?: string): Promise<TradeCheckResult> => this.t.json<TradeCheckResult>('/api/in/trade/check', post({ order }, this.acct(accountId)));
+  place = (order: OrderRequest, accountId?: string): Promise<TradePlaced> => this.t.json<TradePlaced>('/api/in/trade/order', post({ order }, this.acct(accountId)));
+  async cancel(orderId: string, accountId?: string): Promise<void> {
+    await this.t.json<void>('/api/in/trade/cancel', post({ orderId }, this.acct(accountId)));
+  }
+  orders = async (accountId?: string): Promise<BrokerOrder[]> => (await this.t.json<{ orders: BrokerOrder[] }>('/api/in/trade/orders', get(this.acct(accountId)))).orders;
+  positions = async (accountId?: string): Promise<BrokerPosition[]> => (await this.t.json<{ positions: BrokerPosition[] }>('/api/in/trade/positions', get(this.acct(accountId)))).positions;
 }
 
 // ------------------------------------------------------------------------------------------------ the saved proxy address

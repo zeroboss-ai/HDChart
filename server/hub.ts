@@ -18,7 +18,7 @@ import { brokerInfos, getBroker } from './brokers/registry';
 import { MasterCache, type BrokerLink, type CandleBackend, type ConnectContext, type FnoSource, type OiSource, type SymbolMaster, type UpstreamLike } from './brokers/types';
 import { YAHOO_NOTE, createYahooLink, searchFx } from './brokers/yahoo';
 import { isMarketCode, isPublicOnlyId } from '../shared/markets';
-import { COOKIE_PERSONAL, PersonalSession, PersonalSessions } from './personal';
+import { COOKIE_PERSONAL, MAX_PERSONAL_ACCOUNTS, PersonalSession, PersonalSessions, parsePersonalIds } from './personal';
 import { COOKIE_SID, COOKIE_UNLOCK, OwnerAuth, UnlockGate, UserSession, UserSessions, parseCookies } from './auth';
 import { ClientConn, type Access, type ClientHost, type Transport } from './clients';
 import type { HubConfig } from './config';
@@ -54,8 +54,10 @@ export interface HubDeps {
 export interface Identity {
   unlocked: boolean;
   session?: UserSession;
-  /** the visitor's own broker login ("bring your own broker") */
+  /** the visitor's primary broker login ("bring your own broker") */
   personal?: PersonalSession;
+  /** all connected broker logins for this browser cookie (primary first) */
+  personalAccounts?: PersonalSession[];
 }
 
 export interface FeedAccess {
@@ -172,8 +174,8 @@ export class Hub implements ClientHost {
     const c = parseCookies(cookieHeader);
     const unlocked = this.gate.verify(c[COOKIE_UNLOCK]);
     const session = this.sessions.get(c[COOKIE_SID]);
-    const personal = this.personal.get(c[COOKIE_PERSONAL]);
-    return { unlocked, session, personal };
+    const personalAccounts = this.personal.getMany(parsePersonalIds(c[COOKIE_PERSONAL]));
+    return { unlocked, session, personal: personalAccounts[0], personalAccounts };
   }
 
   /** Who may use what: the broker-grade feed when the visitor has one, otherwise (when switched on) the free delayed public feed. */
@@ -222,7 +224,13 @@ export class Hub implements ClientHost {
       if (a.live) info.live = a.live;
     }
     if (this.cfg.personalLogin) info.personalLogin = true;
-    if (id.personal && !id.personal.expired) info.connected = this.connectedInfo(id.personal);
+    const accounts = (id.personalAccounts ?? (id.personal ? [id.personal] : [])).filter((p) => !p.expired);
+    if (accounts.length > 0) {
+      const primary = accounts[0];
+      const infos = this.connectedInfos(accounts, primary.accountId);
+      info.connected = infos[0];
+      info.accounts = infos;
+    }
     if (a.message) info.message = a.message;
     if (this.cfg.mock && !a.pub) info.mock = true; // the mock broker is not what the public feed shows
     return info;
@@ -411,14 +419,61 @@ export class Hub implements ClientHost {
   // ------------------------------------------------------------------------------------------------ own broker login ("bring your own broker")
 
   /** what the browser may know about its own broker login — never a secret */
-  connectedInfo(p: PersonalSession): ConnectedInfo {
+  connectedInfo(p: PersonalSession, primaryId?: string, labelOverride?: string): ConnectedInfo {
     const def = getBroker(p.link.broker);
-    const info: ConnectedInfo = { broker: p.link.broker, name: def?.info.name ?? p.link.broker, label: p.link.label };
+    const name = def?.info.name ?? p.link.broker;
+    const label = labelOverride ?? (p.alias ? `${name} · ${p.alias}` : p.link.label);
+    const info: ConnectedInfo = {
+      id: p.accountId,
+      broker: p.link.broker,
+      name,
+      label,
+      ...(p.alias ? { alias: p.alias } : {}),
+      active: primaryId ? p.accountId === primaryId : true,
+      tradeSupported: !!p.link.trade,
+    };
     const end = this.personal.endOf(p);
     if (Number.isFinite(end)) info.expiresAt = end;
     if (def) info.feed = def.info.feed;
     if (p.link.feedNote) info.feedNote = p.link.feedNote;
     return info;
+  }
+
+  /** build ConnectedInfo list for all connected accounts, auto-numbering duplicate labels (e.g. two Groww / Upstox logins with no nickname) */
+  connectedInfos(list: readonly PersonalSession[], primaryId?: string): ConnectedInfo[] {
+    const counts = new Map<string, number>();
+    const totals = new Map<string, number>();
+    const baseLabel = (p: PersonalSession): string => {
+      const name = getBroker(p.link.broker)?.info.name ?? p.link.broker;
+      return p.alias ? `${name} · ${p.alias}` : p.link.label;
+    };
+    for (const p of list) {
+      const b = baseLabel(p);
+      totals.set(b, (totals.get(b) ?? 0) + 1);
+    }
+    return list.map((p) => {
+      const b = baseLabel(p);
+      const n = (counts.get(b) ?? 0) + 1;
+      counts.set(b, n);
+      const display = (totals.get(b) ?? 0) > 1 ? `${b} #${n}` : b;
+      return this.connectedInfo(p, primaryId, display);
+    });
+  }
+
+  /** locate a specific connected broker account strictly within this browser's cookie sessions */
+  findAccount(id: Identity, accountId?: string): PersonalSession | undefined {
+    const list = (id.personalAccounts ?? (id.personal ? [id.personal] : [])).filter((p) => !p.expired);
+    if (!accountId) return list[0];
+    return list.find((p) => p.accountId === accountId);
+  }
+
+  /** move an already-connected account to the front so it becomes the primary live data feed */
+  setActiveAccount(id: Identity, accountId: unknown): PersonalSession[] {
+    const list = (id.personalAccounts ?? (id.personal ? [id.personal] : [])).filter((p) => !p.expired);
+    if (typeof accountId !== 'string' || !accountId) throw new HttpError(400, 'bad_request', 'Account id is required.');
+    const hit = list.find((p) => p.accountId === accountId);
+    if (!hit) throw new HttpError(404, 'account_not_found', 'That broker account is not connected.');
+    return [hit, ...list.filter((p) => p.accountId !== accountId)];
   }
 
   brokerList(): BrokerInfo[] {
@@ -429,17 +484,31 @@ export class Hub implements ClientHost {
     return { cfg: this.cfg, log: this.log, fetchImpl: this.fetchImpl, now: this.now, masters: this.masters, angelMaster: this.master };
   }
 
+  private isSameAccount(a: PersonalSession, broker: string, label: string, alias?: string): boolean {
+    if (a.link.broker !== broker) return false;
+    if (alias && a.alias) return a.alias.toLowerCase() === alias.toLowerCase();
+    if (!alias && !a.alias) {
+      // Only treat identical labels as the same account when the adapter embeds a real account code (Angel / Kotak),
+      // never for generic labels like "Groww · API key" or "Upstox · market data".
+      const generic = label === 'Groww · API key' || label === 'Upstox · market data';
+      return !generic && a.link.label.toLowerCase() === label.toLowerCase();
+    }
+    return false;
+  }
+
   /**
-   * Log in to a broker with the visitor's own details. The details live only in this call and in the broker adapter's closure
-   * (tokens, not the original PIN / MPIN); they are never written to disk and never logged.
+   * Log in to a broker account and ADD it alongside any already-connected accounts in this browser.
+   * Re-logging into the same account (same broker + client code, or same broker + nickname) replaces that old session in place.
    */
-  async connectBroker(ip: string, body: unknown, previous?: PersonalSession): Promise<PersonalSession> {
+  async connectAccount(ip: string, body: unknown, existing: readonly PersonalSession[] = []): Promise<{ session: PersonalSession; accounts: PersonalSession[] }> {
     if (!this.cfg.personalLogin) throw new HttpError(404, 'not_found', 'Connecting your own broker is switched off on this server.');
     if (!this.connectIpLimit.hit('c|' + ip)) throw new HttpError(429, 'rate_limited', 'Too many connection attempts. Wait a minute and try again.');
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'bad_request', 'Expected { broker, fields }.');
-    const b = body as { broker?: unknown; fields?: unknown };
+    const b = body as { broker?: unknown; fields?: unknown; alias?: unknown };
     const def = getBroker(b.broker);
     if (!def) throw new HttpError(400, 'unknown_broker', 'Unknown broker.');
+    const rawAlias = typeof b.alias === 'string' ? b.alias.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 32) : '';
+    const alias = rawAlias || undefined;
     let fields: Record<string, string>;
     try {
       fields = validateFields(def.info, b.fields);
@@ -465,6 +534,15 @@ export class Hub implements ClientHost {
     if (!this.connectAccountLimit.hit('a|' + acct)) throw new HttpError(429, 'rate_limited', 'Too many attempts for this account. Wait a few minutes — repeated wrong details can lock your broker account.');
     for (const f of def.info.fields) if ((f.kind === 'secret' || f.kind === 'totp') && fields[f.key]) registerSecret(fields[f.key]);
 
+    const liveExisting = existing.filter((p) => !p.expired);
+    if (liveExisting.length >= MAX_PERSONAL_ACCOUNTS) {
+      // Allow re-login only if it matches an existing account; otherwise cap cleanly
+      const maybeAliasMatch = alias ? liveExisting.some((p) => p.link.broker === def.info.id && p.alias?.toLowerCase() === alias.toLowerCase()) : false;
+      if (!maybeAliasMatch) {
+        throw new HttpError(400, 'too_many_accounts', `You can connect at most ${MAX_PERSONAL_ACCOUNTS} broker accounts at once. Disconnect one first.`);
+      }
+    }
+
     let link: BrokerLink;
     try {
       link = await def.connect(fields, this.connectContext());
@@ -480,25 +558,61 @@ export class Hub implements ClientHost {
       this.log.warn('broker connect crashed', { broker: def.info.id, err: safeText(e, 120) });
       throw new HttpError(502, 'broker_unreachable', `Could not sign in to ${def.info.name}.`);
     }
-    const session = this.personal.create(link);
+    const session = this.personal.create(link, alias);
     if (!session) {
       link.close();
       throw new HttpError(503, 'busy', 'The hub is full right now. Try again later.');
     }
     link.onInvalid = (why) => session.invalidate(why);
-    if (previous && previous.id !== session.id) {
-      this.closeSessionFeed(previous.id, 'login_required', 'You connected a different broker.');
-      this.personal.drop(previous.id);
+
+    // Replace only an old session for the exact same account; keep all other connected accounts alive!
+    const kept: PersonalSession[] = [];
+    let replacedPrimary = false;
+    for (let i = 0; i < liveExisting.length; i++) {
+      const old = liveExisting[i];
+      if (old.id !== session.id && this.isSameAccount(old, def.info.id, link.label, alias)) {
+        if (i === 0) replacedPrimary = true;
+        this.closeSessionFeed(old.id, 'login_required', 'You reconnected this broker account.');
+        this.personal.drop(old.id);
+      } else {
+        kept.push(old);
+      }
     }
-    this.log.info('broker connected', { broker: def.info.id });
-    return session;
+    const accounts = replacedPrimary || kept.length === 0 ? [session, ...kept] : [...kept, session];
+    this.log.info('broker connected', { broker: def.info.id, accounts: accounts.length });
+    return { session, accounts };
+  }
+
+  /** Backwards-compatible wrapper returning just the newly created session. */
+  async connectBroker(ip: string, body: unknown, previous?: PersonalSession): Promise<PersonalSession> {
+    const r = await this.connectAccount(ip, body, previous ? [previous] : []);
+    return r.session;
+  }
+
+  /** Disconnect one specific account (when `accountId` is given) or all accounts for this browser; returns remaining live accounts. */
+  disconnectAccount(id: Identity, accountId?: string): PersonalSession[] {
+    const list = (id.personalAccounts ?? (id.personal ? [id.personal] : [])).filter((p) => !p.expired);
+    if (!accountId) {
+      for (const p of list) {
+        this.closeSessionFeed(p.id, 'login_required', 'You disconnected your broker.');
+        this.personal.drop(p.id);
+      }
+      return [];
+    }
+    const keep: PersonalSession[] = [];
+    for (const p of list) {
+      if (p.accountId === accountId) {
+        this.closeSessionFeed(p.id, 'login_required', 'You disconnected this broker account.');
+        this.personal.drop(p.id);
+      } else {
+        keep.push(p);
+      }
+    }
+    return keep;
   }
 
   disconnect(id: Identity): void {
-    const p = id.personal;
-    if (!p) return;
-    this.closeSessionFeed(p.id, 'login_required', 'You disconnected your broker.');
-    this.personal.drop(p.id);
+    this.disconnectAccount(id);
   }
 
   // ------------------------------------------------------------------------------------------------ publisher login (user mode)

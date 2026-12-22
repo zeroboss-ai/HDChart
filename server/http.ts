@@ -9,7 +9,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import helmet from 'helmet';
 import { COOKIE_SID, COOKIE_STATE, COOKIE_UNLOCK, parseCookies, serializeCookie, type CookieOpts } from './auth';
 import { HttpError, type Hub } from './hub';
-import { COOKIE_PERSONAL, type PersonalSession } from './personal';
+import { COOKIE_PERSONAL, serializePersonalIds, type PersonalSession } from './personal';
 import { TradeError } from './trade/types';
 import { clientIp, WindowLimiter } from './util/ip';
 import { sleep } from './util/bucket';
@@ -73,7 +73,7 @@ export function createApp(hub: Hub): express.Express {
     if (origin && cfg.allowedOrigins.includes(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Access-Control-Allow-Credentials', 'true');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-HDC-Account');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
       res.setHeader('Access-Control-Max-Age', '600');
       res.vary('Origin');
@@ -180,16 +180,30 @@ export function createApp(hub: Hub): express.Express {
   api.post('/connect', json, async (req, res) => {
     noStore(res);
     const id = hub.identityFromHeaders(req.headers.cookie);
-    const s = await hub.connectBroker(ipOf(req), req.body, id.personal);
-    res.setHeader('Set-Cookie', serializeCookie(COOKIE_PERSONAL, s.id, { ...cookieBase(), maxAgeSec: cfg.timing.personalSessionTtlMs / 1000 }));
-    res.json({ connected: hub.connectedInfo(s) });
+    const { session: s, accounts } = await hub.connectAccount(ipOf(req), req.body, id.personalAccounts ?? (id.personal ? [id.personal] : []));
+    const infos = hub.connectedInfos(accounts, accounts[0]?.accountId);
+    const mine = infos.find((x) => x.id === s.accountId) ?? infos[0];
+    res.setHeader('Set-Cookie', serializeCookie(COOKIE_PERSONAL, serializePersonalIds(accounts.map((x) => x.id)), { ...cookieBase(), maxAgeSec: cfg.timing.personalSessionTtlMs / 1000 }));
+    res.json({ connected: mine, accounts: infos });
   });
 
   api.post('/disconnect', json, (req, res) => {
     noStore(res);
-    hub.disconnect(hub.identityFromHeaders(req.headers.cookie));
-    res.setHeader('Set-Cookie', serializeCookie(COOKIE_PERSONAL, '', { ...cookieBase(), maxAgeSec: 0 }));
+    const id = hub.identityFromHeaders(req.headers.cookie);
+    const accountId = typeof bodyOf(req).accountId === 'string' && bodyOf(req).accountId ? String(bodyOf(req).accountId) : undefined;
+    const rest = hub.disconnectAccount(id, accountId);
+    if (rest.length === 0) res.setHeader('Set-Cookie', serializeCookie(COOKIE_PERSONAL, '', { ...cookieBase(), maxAgeSec: 0 }));
+    else res.setHeader('Set-Cookie', serializeCookie(COOKIE_PERSONAL, serializePersonalIds(rest.map((x) => x.id)), { ...cookieBase(), maxAgeSec: cfg.timing.personalSessionTtlMs / 1000 }));
     res.status(204).end();
+  });
+
+  api.post('/account/active', json, (req, res) => {
+    noStore(res);
+    const id = hub.identityFromHeaders(req.headers.cookie);
+    const reordered = hub.setActiveAccount(id, bodyOf(req).accountId);
+    const infos = hub.connectedInfos(reordered, reordered[0]?.accountId);
+    res.setHeader('Set-Cookie', serializeCookie(COOKIE_PERSONAL, serializePersonalIds(reordered.map((x) => x.id)), { ...cookieBase(), maxAgeSec: cfg.timing.personalSessionTtlMs / 1000 }));
+    res.json({ connected: infos[0], accounts: infos });
   });
 
   api.get('/search', (req, res) => {
@@ -257,10 +271,17 @@ export function createApp(hub: Hub): express.Express {
     res.json(await hub.quote(hub.identityFromHeaders(req.headers.cookie), sym));
   });
 
-  // ---- placing orders through the visitor's own broker login. Every route needs that login; the hub's TradeService enforces the rest.
+  // ---- placing orders through one of the visitor's connected broker accounts. Every route needs that login; the hub's TradeService enforces the rest.
   const personalOf = (req: Request): PersonalSession => {
-    const p = hub.identityFromHeaders(req.headers.cookie).personal;
-    if (!p || p.expired) throw new HttpError(401, 'login_required', 'Connect your broker first.');
+    const id = hub.identityFromHeaders(req.headers.cookie);
+    const hdr = req.headers['x-hdc-account'];
+    const qAcct = typeof req.query.account === 'string' ? req.query.account : undefined;
+    const bAcct = typeof bodyOf(req).accountId === 'string' ? String(bodyOf(req).accountId) : undefined;
+    const want = (typeof hdr === 'string' && hdr.trim() ? hdr.trim() : undefined) ?? (qAcct?.trim() || undefined) ?? (bAcct?.trim() || undefined);
+    const p = hub.findAccount(id, want);
+    if (!p || p.expired) {
+      throw new HttpError(401, want ? 'account_not_found' : 'login_required', want ? 'That broker account is no longer connected. Reconnect it or choose another.' : 'Connect your broker first.');
+    }
     return p;
   };
   const bodyOf = (req: Request): Record<string, unknown> => (req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? (req.body as Record<string, unknown>) : {});

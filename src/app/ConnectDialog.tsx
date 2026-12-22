@@ -13,7 +13,7 @@ import { isTotpCode, isTotpSecret, secondsLeft, totpCode } from '../data/totp';
 import type { PersonalState } from '../data/personal';
 import { data, dialog, toast, useProviderStatus } from './store';
 import { StaticIpCard } from './StaticIp';
-import { refreshTradeStatus, tradeStatus, tradeStatusNote } from './trade';
+import { refreshTradeStatus, syncConnectedAccounts, tradeStatus, tradeStatusNote } from './trade';
 import { Dialog, FeedBadge } from './ui';
 
 /** re-render whenever any of these sources change */
@@ -109,6 +109,7 @@ export function ConnectDialog() {
   const [catalogErr, setCatalogErr] = useState('');
   const [sel, setSel] = useState('');
   const [values, setValues] = useState<Record<string, string>>({});
+  const [alias, setAlias] = useState('');
   const [show, setShow] = useState(false);
   const [remember, setRemember] = useState(vault.persistent);
   const [lock, setLock] = useState(false);
@@ -140,13 +141,14 @@ export function ConnectDialog() {
 
   const live = client.session ?? session;
   const connected = live?.connected;
+  const accounts = live?.accounts && live.accounts.length > 0 ? live.accounts : connected ? [connected] : [];
   // the Static IP card: open once a broker is connected (that is when the default IP can be shown), and read what the server allows
   const [sipOpen, setSipOpen] = useState(false);
   useEffect(() => {
     if (!connected) return;
     setSipOpen(true);
     void refreshTradeStatus();
-  }, [connected?.broker]);
+  }, [connected?.id, connected?.broker]);
   const info = useMemo(() => catalog?.find((b) => b.id === sel), [catalog, sel]);
 
   // first selection: the broker used last, else the connected one, else the first on offer
@@ -183,7 +185,9 @@ export function ConnectDialog() {
   const close = () => (dialog.value = null);
 
   const done = async () => {
-    setSession(await client.refreshSession());
+    const s = await client.refreshSession();
+    setSession(s);
+    syncConnectedAccounts(s);
   };
 
   const connect = async () => {
@@ -193,9 +197,11 @@ export function ConnectDialog() {
     if (validateForm(info, values).length > 0) return;
     setBusy(true);
     try {
-      const r = await personal.signIn(info, values, { remember, passphrase: remember && lock ? pass : undefined });
+      const r = await personal.signIn(info, values, { remember, passphrase: remember && lock ? pass : undefined, alias: alias.trim() || undefined });
       await done();
-      toast(`Connected to ${r.connected.name}`, r.connected.feedNote);
+      const total = client.session?.accounts?.length ?? 1;
+      toast(`Connected to ${r.connected.label}`, total > 1 ? `${total} broker accounts active` : r.connected.feedNote);
+      setAlias('');
       if (remember && r.saved === false) toast('Could not save on this device', 'The browser refused to keep the details (private window or storage blocked). You will need to enter them again next time.', 'warn');
       else if (remember && r.saved && !r.reusable) toast('Saved — but next visit needs a fresh code', 'A one-time code cannot be saved. Paste your authenticator secret instead to sign in without typing.', 'info', 9000);
       close();
@@ -234,12 +240,25 @@ export function ConnectDialog() {
     }
   };
 
-  const disconnect = async () => {
+  const disconnect = async (accountId?: string, label?: string) => {
     setBusy(true);
-    await personal.signOut();
+    await personal.signOut(accountId);
     await done();
     setBusy(false);
-    toast('Disconnected', 'Your saved details are still on this device.');
+    toast(label ? `Disconnected ${label}` : 'Disconnected', 'Your saved details are still on this device.');
+  };
+
+  const makePrimary = async (accountId: string, label: string) => {
+    setBusy(true);
+    try {
+      await personal.setActive(accountId);
+      await done();
+      toast('Chart feed switched', `Now streaming live data from ${label}.`);
+    } catch (e) {
+      toast('Could not switch feed', e instanceof Error ? e.message : 'Try again.', 'warn');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const forget = () => {
@@ -331,19 +350,44 @@ export function ConnectDialog() {
               </a>
             ) : null}
 
-            {connected ? (
-              <div class="conn-card">
+            {accounts.length > 0 ? (
+              <div class="conn-card conn-list" data-testid="connected-accounts">
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                   <ShieldCheck size={16} class="up" />
-                  <b>Connected: {connected.name}</b>
-                  <span class="muted">{connected.label}</span>
+                  <b>Connected accounts ({accounts.length})</b>
                   <span style="flex:1" />
-                  <button class="btn" disabled={busy} onClick={() => void disconnect()}>
-                    Disconnect
-                  </button>
+                  {accounts.length > 1 ? (
+                    <button class="btn sm" disabled={busy} onClick={() => void disconnect()}>
+                      Disconnect all
+                    </button>
+                  ) : null}
                 </div>
-                {connected.feedNote ? <span class="muted" style="font-size:calc(13px * var(--ts, 1))">{connected.feedNote}</span> : null}
-                {connected.expiresAt ? <span class="muted" style="font-size:calc(13px * var(--ts, 1))">This login ends around {istTime(connected.expiresAt)}. {vault.has(connected.broker) ? 'Your saved details sign in again by themselves when it does.' : ''}</span> : null}
+                {accounts.map((acc) => {
+                  const isPrimary = !!acc.active || (accounts.length === 1 && !acc.id);
+                  return (
+                    <div key={acc.id ?? acc.label} class="conn-row" data-testid={`conn-acct-${acc.id ?? acc.broker}`}>
+                      <div style="min-width:0;flex:1">
+                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                          <b>{acc.label}</b>
+                          {isPrimary ? <span class="lp-exp">Chart feed</span> : null}
+                          {acc.tradeSupported === false ? <span class="lp-prod">Data only</span> : null}
+                        </div>
+                        {acc.expiresAt ? <div class="muted" style="font-size:calc(11.5px * var(--ts, 1))">Ends ~{istTime(acc.expiresAt)}</div> : null}
+                      </div>
+                      <div style="display:flex;align-items:center;gap:5px;flex:none">
+                        {!isPrimary && acc.id ? (
+                          <button class="btn sm" disabled={busy} onClick={() => void makePrimary(acc.id!, acc.label)}>
+                            Use for charts
+                          </button>
+                        ) : null}
+                        <button class="btn sm" disabled={busy} onClick={() => void disconnect(acc.id, acc.label)}>
+                          Disconnect
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {connected?.feedNote ? <span class="muted" style="font-size:calc(12px * var(--ts, 1))">{connected.feedNote}</span> : null}
               </div>
             ) : null}
             {connected ? sip : null}
@@ -358,7 +402,7 @@ export function ConnectDialog() {
               ) : (
                 <>
                   <div class="field">
-                    <label>{connected ? 'Switch broker' : 'Connect your own broker'}</label>
+                    <label>{accounts.length > 0 ? 'Add another broker account (same or different broker)' : 'Connect your own broker'}</label>
                     <div class="seg wrap" role="tablist">
                       {catalog!.map((b) => (
                         <button key={b.id} role="tab" aria-selected={sel === b.id} class={sel === b.id ? 'on' : ''} onClick={() => setSel(b.id)}>
@@ -427,6 +471,23 @@ export function ConnectDialog() {
                             <input type="checkbox" checked={show} onChange={() => setShow(!show)} />
                             {show ? <Eye size={13} /> : <EyeOff size={13} />} Show what I type
                           </label>
+                          <div class="field">
+                            <label>
+                              Account nickname (optional)
+                              <span class="ftag local">for multiple accounts</span>
+                            </label>
+                            <input
+                              class="input"
+                              type="text"
+                              maxLength={32}
+                              autocomplete="off"
+                              placeholder="e.g. Main, HUF, Account 2"
+                              value={alias}
+                              data-testid="connect-alias"
+                              onInput={(e) => setAlias((e.currentTarget as HTMLInputElement).value)}
+                            />
+                            <span class="muted" style="font-size:calc(12px * var(--ts, 1))">Helps tell apart 2–4 accounts of the same broker in the order dropdown.</span>
+                          </div>
                           {info.fields.map((f) => (
                             <FieldRow key={f.key} f={f} value={values[f.key] ?? ''} onChange={(v) => setValues((cur) => ({ ...cur, [f.key]: v }))} show={show} problem={problemOf(f.key)} />
                           ))}
@@ -468,8 +529,8 @@ export function ConnectDialog() {
                           ) : null}
 
                           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-                            <button class="btn primary" disabled={busy} onClick={() => void connect()}>
-                              {busy ? 'Connecting…' : connected ? `Reconnect with ${info.name}` : `Connect ${info.name}`}
+                            <button class="btn primary" disabled={busy} onClick={() => void connect()} data-testid="connect-submit">
+                              {busy ? 'Connecting…' : accounts.length > 0 ? `Add ${info.name} account` : `Connect ${info.name}`}
                             </button>
                             {savedHere ? (
                               <button class="btn danger" disabled={busy} onClick={forget}>
