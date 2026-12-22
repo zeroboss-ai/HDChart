@@ -148,12 +148,25 @@ export async function refreshTradeStatus(): Promise<TradeStatus | null> {
   }
 }
 
-export async function refreshLiveLists(): Promise<void> {
-  const [o, p] = await Promise.allSettled([tradeApi.orders(), tradeApi.positions()]);
-  if (o.status === 'fulfilled') liveOrders.value = o.value;
-  if (p.status === 'fulfilled') livePositions.value = p.value;
-  const fail = o.status === 'rejected' ? o.reason : p.status === 'rejected' ? p.reason : null;
-  liveListError.value = fail ? errText(fail) : null;
+let liveInFlight: Promise<void> | null = null;
+export function refreshLiveLists(): Promise<void> {
+  if (liveInFlight) return liveInFlight;
+  liveInFlight = (async () => {
+    const [o, p] = await Promise.allSettled([tradeApi.orders(), tradeApi.positions()]);
+    if (o.status === 'fulfilled') liveOrders.value = o.value;
+    if (p.status === 'fulfilled') {
+      const sorted = [...p.value].sort((a, b) => a.ticker.localeCompare(b.ticker) || (a.product ?? '').localeCompare(b.product ?? '') || (a.sym ?? '').localeCompare(b.sym ?? ''));
+      const prev = livePositions.peek();
+      if (!prev || JSON.stringify(prev) !== JSON.stringify(sorted)) {
+        livePositions.value = sorted;
+      }
+    }
+    const fail = o.status === 'rejected' ? o.reason : p.status === 'rejected' ? p.reason : null;
+    liveListError.value = fail ? errText(fail) : null;
+  })().finally(() => {
+    liveInFlight = null;
+  });
+  return liveInFlight;
 }
 
 /**

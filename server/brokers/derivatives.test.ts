@@ -129,6 +129,63 @@ describe('DerivativeBook', () => {
     expect(b.bySeen(1, r.token)).toBeUndefined();
   });
 
+  it('resolves raw broker trading symbols (Kotak style) back to canonical ids and lot sizes', () => {
+    const b = new DerivativeBook(() => Date.parse('2026-12-22T05:00:00Z'));
+    b.add({
+      underlying: 'NIFTY',
+      expiry: '2026-12-29',
+      kind: 'CE',
+      strike: 26400,
+      token: '51234',
+      tradingSymbol: 'NIFTY26DEC26400CE',
+      lotSize: 65,
+      tickSize: 0.05,
+      index: true,
+    });
+    b.add({
+      underlying: 'RELIANCE',
+      expiry: '2026-12-29',
+      kind: 'FUT',
+      token: '8888',
+      tradingSymbol: 'RELIANCE26DECFUT',
+      lotSize: 500,
+      tickSize: 0.05,
+      exchange: 'BFO',
+    });
+    // NFO supersedes BFO for the same underlying
+    b.add({
+      underlying: 'RELIANCE',
+      expiry: '2026-12-29',
+      kind: 'FUT',
+      token: '9999',
+      tradingSymbol: 'RELIANCE26DECFUT',
+      lotSize: 500,
+      tickSize: 0.05,
+      exchange: 'NFO',
+    });
+    b.add({
+      underlying: 'NIFTY',
+      expiry: '2026-12-21',
+      kind: 'PE',
+      strike: 25000,
+      token: '40000',
+      tradingSymbol: 'NIFTY26D2125000PE',
+      lotSize: 65,
+      tickSize: 0.05,
+      index: true,
+    });
+
+    const hit = b.byTradingSymbol('nifty26dec26400ce');
+    expect(hit).toMatchObject({ id: 'NFO:NIFTY29DEC2626400CE', lotSize: 65, token: '51234', deriv: { expiry: '2026-12-29', strike: 26400, right: 'CE' } });
+    expect(b.bySeen(2, '51234')?.id).toBe('NFO:NIFTY29DEC2626400CE');
+    // Canonical ticker without NFO: prefix also resolves
+    expect(b.byTradingSymbol('NIFTY29DEC2626400CE')?.id).toBe('NFO:NIFTY29DEC2626400CE');
+    // Superseded BFO contract resolves to the NFO winner
+    expect(b.byTradingSymbol('RELIANCE26DECFUT')).toMatchObject({ id: 'NFO:RELIANCE29DEC26FUT', token: '9999', exchange: 'NFO' });
+    // Expired contract does not resolve
+    expect(b.byTradingSymbol('NIFTY26D2125000PE')).toBeUndefined();
+  });
+
   it('lists live expiries nearest first', () => {
     const b = sample();
     expect(b.expiries('NIFTY')).toEqual(['2025-01-16', '2025-01-23', '2025-01-30', '2025-02-27', '2025-03-27', '2025-04-24']);

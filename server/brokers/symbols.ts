@@ -129,9 +129,36 @@ export class ListMaster {
     if (exchangeType === NFO_EXCHANGE_TYPE || exchangeType === BFO_EXCHANGE_TYPE) return this.book?.bySeen(exchangeType, token);
     return recordByToken(this).get(`${exchangeType}|${token}`);
   }
+
+  /** a broker's raw trading symbol (e.g. "NIFTY26DEC26400CE" or "RELIANCE-EQ") → canonical record */
+  resolveByTradingSymbol(ts: string): InstrumentRecord | undefined {
+    const key = ts.trim().toUpperCase();
+    if (!key) return undefined;
+    const deriv = this.book?.byTradingSymbol(key);
+    if (deriv) return deriv;
+    return recordByTradingSymbol(this).get(key) ?? this.byId.get(`NSE:${key}`) ?? this.byId.get(`BSE:${key}`);
+  }
 }
 
 const byTokenCache = new WeakMap<ListMaster, Map<string, InstrumentRecord>>();
+const byTsCache = new WeakMap<ListMaster, Map<string, InstrumentRecord>>();
+
+/** trading symbol (and ticker fallback) → cash record, built once per master. */
+function recordByTradingSymbol(master: ListMaster): Map<string, InstrumentRecord> {
+  let m = byTsCache.get(master);
+  if (!m) {
+    m = new Map();
+    for (const r of master.list) {
+      const ts = r.tradingSymbol.trim().toUpperCase();
+      if (ts && !m.has(ts)) m.set(ts, r);
+    }
+    for (const r of master.list) {
+      if (r.tk && !m.has(r.tk)) m.set(r.tk, r);
+    }
+    byTsCache.set(master, m);
+  }
+  return m;
+}
 
 /** (exchangeType, token) → record, built once per master. How a stream frame is traced back to a symbol. */
 export function recordByToken(master: ListMaster): Map<string, InstrumentRecord> {

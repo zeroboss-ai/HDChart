@@ -2,8 +2,8 @@
 // Shows ALL running broker positions with live LTP, live P&L, Cut/Exit and Add buttons (compact bottom-right popup).
 // Closed-today (qty === 0) positions appear cleanly below. Works in both Trader Mode (web & mobile) and Sidebar tab.
 
-import { useEffect, useState } from 'preact/hooks';
-import { Minus, Plus, RefreshCw, X } from 'lucide-preact';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { Minus, Plus, RefreshCw, Search, X } from 'lucide-preact';
 import type { BrokerPosition, HubSymbol } from '../../shared/protocol';
 import { formatPrice } from '../chart/format';
 import { brokerEpoch, data, toast } from './store';
@@ -28,9 +28,61 @@ const tone = (n: number | undefined): string => (n === undefined || n === 0 ? ''
 const roundTick = (n: number, tick = 0.05): number => Number((Math.round(n / tick) * tick).toFixed(2));
 const mapProduct = (p?: string): 'DELIVERY' | 'INTRADAY' => (p && /MIS|INTRA|I$/i.test(p) ? 'INTRADAY' : 'DELIVERY');
 
+const MONTH_SHORT = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'] as const;
+const MONTH_FULL = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'] as const;
+const MONTH_LABEL = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+const CANON_EXP_RE = /(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)(\d{2})(?:FUT|\d+(?:\.\d+)?(?:CE|PE))$/i;
+
+/** Infer ISO expiry ("2026-12-29") from a canonical id/ticker when `p.expiry` is absent. */
+export function inferExpiry(explicit: string | undefined, sym: string | undefined, ticker: string): string | undefined {
+  if (explicit && /^\d{4}-\d{2}-\d{2}$/.test(explicit)) return explicit;
+  for (const s of [sym ?? '', ticker]) {
+    const clean = s.includes(':') ? (s.split(':')[1] ?? s) : s;
+    const m = CANON_EXP_RE.exec(clean);
+    if (!m) continue;
+    const idx = MONTH_SHORT.indexOf(m[2].toLowerCase() as (typeof MONTH_SHORT)[number]);
+    if (idx >= 0) return `20${m[3]}-${String(idx + 1).padStart(2, '0')}-${m[1]}`;
+  }
+  return undefined;
+}
+
+/** "2026-12-29" → "29 Dec 26" */
+export function shortExpiry(iso: string | undefined): string | undefined {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return undefined;
+  const mi = Number(iso.slice(5, 7)) - 1;
+  if (mi < 0 || mi > 11) return undefined;
+  return `${Number(iso.slice(8, 10))} ${MONTH_LABEL[mi]} ${iso.slice(2, 4)}`;
+}
+
+/** Deterministic comparator so positions never jump or blink between broker polls. */
+export const sortBrokerPositions = (list: readonly BrokerPosition[]): BrokerPosition[] =>
+  [...list].sort((a, b) => a.ticker.localeCompare(b.ticker) || (a.product ?? '').localeCompare(b.product ?? '') || (a.sym ?? '').localeCompare(b.sym ?? ''));
+
+/** Match whitespace-separated tokens against ticker, canonical sym, product, and full/short expiry dates ("29", "22", "nifty 29", "reliance", "dec"). */
+export function matchesPositionQuery(query: string, ticker: string, sym?: string, product?: string, expiry?: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  const tokens = q.split(/\s+/).filter(Boolean);
+  const exp = inferExpiry(expiry, sym, ticker);
+  const parts = [ticker, sym ?? '', product ?? ''];
+  if (exp) {
+    const yr = exp.slice(0, 4);
+    const yy = exp.slice(2, 4);
+    const mm = exp.slice(5, 7);
+    const dd = exp.slice(8, 10);
+    const dayNum = String(Number(dd));
+    const mi = Number(mm) - 1;
+    const ms = MONTH_SHORT[mi] ?? '';
+    const mf = MONTH_FULL[mi] ?? '';
+    parts.push(exp, dd, dayNum, `${dayNum} ${ms} ${yr}`, `${dayNum} ${ms} ${yy}`, `${dd}${ms}${yy}`, `${dd}${ms}${yr}`, `${dd}/${mm}/${yr}`, `${dd}-${mm}-${yr}`, ms, mf, yr);
+  }
+  const haystack = parts.join(' ').toLowerCase();
+  return tokens.every((t) => haystack.includes(t));
+}
+
 interface PosTicket {
   pos: BrokerPosition;
-  sym: HubSymbol | undefined;
+  symId: string | undefined;
   action: 'EXIT' | 'ADD';
   side: 'BUY' | 'SELL';
   qty: number;
@@ -40,23 +92,31 @@ interface PosTicket {
   limit: string;
 }
 
-/** Resolve broker symbol IDs for open broker positions so LTP and P&L stay fresh even outside the active option chain. */
+/** Resolve broker symbol IDs only for open positions that the server did not already enrich with `p.sym`. */
 function usePositionQuotes(positions: BrokerPosition[] | null): Map<string, HubSymbol> {
   const [resolved, setResolved] = useState<Map<string, HubSymbol>>(() => new Map());
+  const triedRef = useRef<Set<string>>(new Set());
+  const lastEpochRef = useRef<number>(-1);
   const epoch = brokerEpoch.value;
 
-  const tickersKey = (positions ?? [])
-    .filter((p) => p.qty !== 0)
+  if (lastEpochRef.current !== epoch) {
+    lastEpochRef.current = epoch;
+    triedRef.current = new Set();
+  }
+
+  const missingKey = (positions ?? [])
+    .filter((p) => p.qty !== 0 && !p.sym)
     .map((p) => p.ticker)
     .sort()
     .join('|');
 
   useEffect(() => {
-    if (!tickersKey) return;
+    if (!missingKey) return;
     let alive = true;
-    const tickers = tickersKey.split('|').filter(Boolean);
-    const missing = tickers.filter((tk) => !resolved.has(tk));
+    const missing = [...new Set(missingKey.split('|').filter((tk) => tk && !triedRef.current.has(tk) && !resolved.has(tk)))];
     if (missing.length === 0) return;
+
+    for (const tk of missing) triedRef.current.add(tk);
 
     void (async () => {
       const found = new Map<string, HubSymbol>();
@@ -84,7 +144,7 @@ function usePositionQuotes(positions: BrokerPosition[] | null): Map<string, HubS
     return () => {
       alive = false;
     };
-  }, [tickersKey, epoch]);
+  }, [missingKey, epoch]);
 
   return resolved;
 }
@@ -99,6 +159,7 @@ export function LivePositions() {
   const [refreshing, setRefreshing] = useState(false);
   const [ticket, setTicket] = useState<PosTicket | null>(null);
   const [showClosed, setShowClosed] = useState(false);
+  const [query, setQuery] = useState('');
   const resolved = usePositionQuotes(live);
 
   // Fetch & keep live positions refreshed while visible
@@ -120,22 +181,37 @@ export function LivePositions() {
     return () => clearInterval(id);
   }, [epoch]);
 
-  // Also subscribe ticks directly into global `lastPrices` so LTP/P&L update live in real time
+  const symIdOf = (p: BrokerPosition): string | undefined => p.sym ?? resolved.get(p.ticker)?.id;
+
+  // Build a stable string key so live tick subscriptions never tear down & flicker on poll refreshes
+  const symIdsKey = useMemo(() => {
+    const ids = new Set<string>();
+    for (const p of live ?? []) {
+      if (p.qty === 0) continue;
+      const id = p.sym ?? resolved.get(p.ticker)?.id;
+      if (id) ids.add(id);
+    }
+    return [...ids].sort().join('|');
+  }, [live, resolved]);
+
+  // Subscribe ticks directly into global `lastPrices` so LTP/P&L update live in real time
   useEffect(() => {
+    if (!symIdsKey) return;
+    const ids = symIdsKey.split('|').filter(Boolean);
     const offs: (() => void)[] = [];
-    for (const sym of resolved.values()) {
+    for (const id of ids) {
       void data.india.client
-        .json<{ ltp: number }>(`/api/in/quote?sym=${encodeURIComponent(sym.id)}`)
+        .json<{ ltp: number }>(`/api/in/quote?sym=${encodeURIComponent(id)}`)
         .then((r) => {
-          if (Number.isFinite(r.ltp) && r.ltp > 0) {
-            lastPrices.value = { ...lastPrices.peek(), [sym.id]: r.ltp };
+          if (Number.isFinite(r.ltp) && r.ltp > 0 && lastPrices.peek()[id] !== r.ltp) {
+            lastPrices.value = { ...lastPrices.peek(), [id]: r.ltp };
           }
         })
         .catch(() => undefined);
       offs.push(
-        data.india.client.subscribeTicks(sym.id, (t) => {
-          if (Number.isFinite(t.ltp) && t.ltp > 0 && lastPrices.peek()[sym.id] !== t.ltp) {
-            lastPrices.value = { ...lastPrices.peek(), [sym.id]: t.ltp };
+        data.india.client.subscribeTicks(id, (t) => {
+          if (Number.isFinite(t.ltp) && t.ltp > 0 && lastPrices.peek()[id] !== t.ltp) {
+            lastPrices.value = { ...lastPrices.peek(), [id]: t.ltp };
           }
         }),
       );
@@ -143,7 +219,7 @@ export function LivePositions() {
     return () => {
       for (const off of offs) off();
     };
-  }, [resolved]);
+  }, [symIdsKey, epoch]);
 
   // Esc closes the compact Cut/Add popup
   useEffect(() => {
@@ -159,9 +235,9 @@ export function LivePositions() {
   }, [ticket]);
 
   const ltpOf = (p: BrokerPosition): number | undefined => {
-    const sym = resolved.get(p.ticker);
-    if (sym) {
-      const s = lp[sym.id];
+    const id = symIdOf(p);
+    if (id) {
+      const s = lp[id];
       if (s !== undefined && s > 0) return s;
     }
     return p.ltp !== undefined && p.ltp > 0 ? p.ltp : undefined;
@@ -173,21 +249,25 @@ export function LivePositions() {
     return p.pnl;
   };
 
-  const all = live ?? [];
-  const openPos = all.filter((p) => p.qty !== 0);
-  const closedPos = all.filter((p) => p.qty === 0);
-  const totalOpenPnl = openPos.reduce((acc, p) => acc + (pnlOf(p) ?? 0), 0);
-  const hasAnyPnl = openPos.some((p) => pnlOf(p) !== undefined);
+  const allSorted = useMemo(() => sortBrokerPositions(live ?? []), [live]);
+  const allOpen = allSorted.filter((p) => p.qty !== 0);
+  const allClosed = allSorted.filter((p) => p.qty === 0);
+  const openPos = allOpen.filter((p) => matchesPositionQuery(query, p.ticker, symIdOf(p), p.product, p.expiry));
+  const closedPos = allClosed.filter((p) => matchesPositionQuery(query, p.ticker, symIdOf(p), p.product, p.expiry));
+  const totalOpenPnl = allOpen.reduce((acc, p) => acc + (pnlOf(p) ?? 0), 0);
+  const hasAnyPnl = allOpen.some((p) => pnlOf(p) !== undefined);
+  const hasFilter = query.trim().length > 0;
 
   const openTicket = (pos: BrokerPosition, action: 'EXIT' | 'ADD'): void => {
-    const sym = resolved.get(pos.ticker);
-    const lot = sym?.lotSize && sym.lotSize > 0 ? sym.lotSize : 1;
+    const symId = symIdOf(pos);
+    const fallbackSym = resolved.get(pos.ticker);
+    const lot = pos.lotSize && pos.lotSize > 0 ? pos.lotSize : fallbackSym?.lotSize && fallbackSym.lotSize > 0 ? fallbackSym.lotSize : 1;
     const ltp = ltpOf(pos);
     const side: 'BUY' | 'SELL' = action === 'EXIT' ? (pos.qty < 0 ? 'BUY' : 'SELL') : pos.qty < 0 ? 'SELL' : 'BUY';
     const qty = action === 'EXIT' ? Math.abs(pos.qty) : lot;
     setTicket({
       pos,
-      sym,
+      symId,
       action,
       side,
       qty,
@@ -202,12 +282,16 @@ export function LivePositions() {
     if (!ticket || busy) return;
     setBusy(true);
     try {
-      const sym =
-        ticket.sym ??
-        (await data.india.client.json<HubSymbol[]>(`/api/in/search?q=${encodeURIComponent(ticket.pos.ticker)}&limit=5&scope=in`)).find(
-          (h: HubSymbol) => h.ticker.toUpperCase() === ticket.pos.ticker.toUpperCase(),
-        );
-      if (!sym) {
+      let symId = ticket.symId ?? symIdOf(ticket.pos);
+      if (!symId) {
+        const hits = await data.india.client.json<HubSymbol[]>(`/api/in/search?q=${encodeURIComponent(ticket.pos.ticker)}&limit=8&scope=in`);
+        symId = (
+          hits.find((h: HubSymbol) => h.ticker.toUpperCase() === ticket.pos.ticker.toUpperCase()) ??
+          hits.find((h: HubSymbol) => (h.id.split(':')[1] ?? '').toUpperCase() === ticket.pos.ticker.toUpperCase()) ??
+          hits[0]
+        )?.id;
+      }
+      if (!symId) {
         toast('Contract not found', `Could not match ${ticket.pos.ticker} in broker symbol list.`, 'warn', 8000);
         return;
       }
@@ -237,7 +321,7 @@ export function LivePositions() {
         }
         price = roundTick(ltp);
       }
-      await tradeApi.place({ sym: sym.id, side: ticket.side, qty: ticket.qty, price, product: ticket.product });
+      await tradeApi.place({ sym: symId, side: ticket.side, qty: ticket.qty, price, product: ticket.product });
       toast(
         `${ticket.action === 'EXIT' ? 'Exit' : 'Add'} order sent`,
         `${ticket.side} ${ticket.qty} ${ticket.pos.ticker} @ ₹${formatPrice(price, 2)}`,
@@ -262,9 +346,25 @@ export function LivePositions() {
         <div class="lp-summary">
           <span class="lp-k">Broker P&amp;L</span>
           <b class={`num ${tone(hasAnyPnl ? totalOpenPnl : undefined)}`} data-testid="lp-total-pnl">
-            {openPos.length === 0 ? '–' : hasAnyPnl ? signed(totalOpenPnl) : '–'}
+            {allOpen.length === 0 ? '–' : hasAnyPnl ? signed(totalOpenPnl) : '–'}
           </b>
           {brokerLabel ? <span class="lp-broker">{brokerLabel}</span> : null}
+        </div>
+        <div class="lp-search">
+          <Search size={12} class="lp-search-ic" />
+          <input
+            type="search"
+            value={query}
+            placeholder="Search NIFTY, 29, 22…"
+            aria-label="Search positions"
+            data-testid="lp-search"
+            onInput={(e) => setQuery((e.currentTarget as HTMLInputElement).value)}
+          />
+          {query ? (
+            <button type="button" class="lp-search-x" aria-label="Clear search" onClick={() => setQuery('')}>
+              <X size={11} />
+            </button>
+          ) : null}
         </div>
         <button
           type="button"
@@ -289,9 +389,13 @@ export function LivePositions() {
         <div class="tw-empty">
           <span class="spinner" />
         </div>
-      ) : openPos.length === 0 && closedPos.length === 0 ? (
+      ) : allOpen.length === 0 && allClosed.length === 0 ? (
         <div class="tw-empty" data-testid="lp-empty">
           No positions at your broker today.
+        </div>
+      ) : openPos.length === 0 && closedPos.length === 0 ? (
+        <div class="tw-empty" data-testid="lp-no-match">
+          No positions match “{query.trim()}”.
         </div>
       ) : (
         <div class="lp-list">
@@ -299,12 +403,14 @@ export function LivePositions() {
             const ltp = ltpOf(p);
             const pnl = pnlOf(p);
             const isShort = p.qty < 0;
+            const expTag = shortExpiry(inferExpiry(p.expiry, symIdOf(p), p.ticker));
             return (
-              <div key={`${p.ticker}:${p.product ?? ''}`} class="lp-row" data-testid={`lp-row-${p.ticker}`}>
+              <div key={`${p.ticker}:${p.product ?? ''}:${p.sym ?? ''}`} class="lp-row" data-testid={`lp-row-${p.ticker}`}>
                 <div class="lp-top">
                   <div class="lp-name">
                     <span class={`sp-side ${isShort ? 'sell' : 'buy'}`}>{isShort ? 'SHORT' : 'LONG'}</span>
-                    <b>{p.ticker}</b>
+                    <b title={p.sym ? `${p.ticker} · ${p.sym}` : p.ticker}>{p.ticker}</b>
+                    {expTag ? <span class="lp-exp">{expTag}</span> : null}
                     {p.product ? <span class="lp-prod">{p.product}</span> : null}
                   </div>
                   <div class={`lp-pnl num ${tone(pnl)}`}>{pnl !== undefined ? signed(pnl) : '–'}</div>
@@ -349,17 +455,19 @@ export function LivePositions() {
           {closedPos.length > 0 ? (
             <div class="lp-closed-sec">
               <button type="button" class="lp-closed-tog" onClick={() => setShowClosed((v) => !v)}>
-                {showClosed ? '▾' : '▸'} Closed today ({closedPos.length})
+                {showClosed || hasFilter ? '▾' : '▸'} Closed today ({closedPos.length})
               </button>
-              {showClosed
+              {showClosed || hasFilter
                 ? closedPos.map((p) => {
                     const pnl = pnlOf(p);
+                    const expTag = shortExpiry(inferExpiry(p.expiry, symIdOf(p), p.ticker));
                     return (
-                      <div key={`c:${p.ticker}:${p.product ?? ''}`} class="lp-row closed">
+                      <div key={`c:${p.ticker}:${p.product ?? ''}:${p.sym ?? ''}`} class="lp-row closed">
                         <div class="lp-top">
                           <div class="lp-name">
                             <span class="lp-prod">CLOSED</span>
-                            <b>{p.ticker}</b>
+                            <b title={p.sym ? `${p.ticker} · ${p.sym}` : p.ticker}>{p.ticker}</b>
+                            {expTag ? <span class="lp-exp">{expTag}</span> : null}
                           </div>
                           <div class={`lp-pnl num ${tone(pnl)}`}>{pnl !== undefined ? signed(pnl) : '–'}</div>
                         </div>
@@ -496,10 +604,12 @@ export function LivePositions() {
 export function SidebarPositions() {
   const connected = data.personal.state.phase === 'connected';
   const [view, setView] = useState<'broker' | 'paper'>(() => (connected || tradeMode.value === 'live' ? 'broker' : 'paper'));
+  const [paperQuery, setPaperQuery] = useState('');
   void paperTick.value;
   void liveOrders.value;
   const lp = lastPrices.value;
-  const paperPos = paperBook.state.positions;
+  const paperPos = [...paperBook.state.positions].sort((a, b) => a.sym.localeCompare(b.sym));
+  const filteredPaper = paperPos.filter((p) => matchesPositionQuery(paperQuery, p.sym.split(':')[1] ?? p.sym, p.sym, 'DELIVERY'));
   const paperPnl = paperPos.reduce((acc, p) => {
     const px = lp[p.sym];
     return acc + (px !== undefined ? (px - p.avg) * p.qty : 0);
@@ -526,22 +636,42 @@ export function SidebarPositions() {
               <span class="lp-k">Paper P&amp;L</span>
               <b class={`num ${tone(paperPos.length ? paperPnl : undefined)}`}>{paperPos.length ? signed(paperPnl) : '–'}</b>
             </div>
+            <div class="lp-search">
+              <Search size={12} class="lp-search-ic" />
+              <input
+                type="search"
+                value={paperQuery}
+                placeholder="Search NIFTY, 29, 22…"
+                aria-label="Search paper positions"
+                data-testid="lp-paper-search"
+                onInput={(e) => setPaperQuery((e.currentTarget as HTMLInputElement).value)}
+              />
+              {paperQuery ? (
+                <button type="button" class="lp-search-x" aria-label="Clear search" onClick={() => setPaperQuery('')}>
+                  <X size={11} />
+                </button>
+              ) : null}
+            </div>
           </div>
           {paperPos.length === 0 ? (
             <div class="tw-empty">No open paper positions.</div>
+          ) : filteredPaper.length === 0 ? (
+            <div class="tw-empty">No paper positions match “{paperQuery.trim()}”.</div>
           ) : (
             <div class="lp-list">
-              {paperPos.map((p) => {
+              {filteredPaper.map((p) => {
                 const ltp = lp[p.sym];
                 const pnl = ltp !== undefined ? (ltp - p.avg) * p.qty : undefined;
                 const isShort = p.qty < 0;
                 const ticker = p.sym.split(':')[1] ?? p.sym;
+                const expTag = shortExpiry(inferExpiry(undefined, p.sym, ticker));
                 return (
                   <div key={p.sym} class="lp-row">
                     <div class="lp-top">
                       <div class="lp-name">
                         <span class={`sp-side ${isShort ? 'sell' : 'buy'}`}>{isShort ? 'SHORT' : 'LONG'}</span>
                         <b>{ticker}</b>
+                        {expTag ? <span class="lp-exp">{expTag}</span> : null}
                       </div>
                       <div class={`lp-pnl num ${tone(pnl)}`}>{pnl !== undefined ? signed(pnl) : '–'}</div>
                     </div>

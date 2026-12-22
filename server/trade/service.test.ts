@@ -337,6 +337,68 @@ describe('cancel, orders, positions', () => {
     await expect(r.svc.orders(r.s)).resolves.toEqual([]);
     await expect(r.svc.positions(r.s)).resolves.toEqual([]);
   });
+  it('enriches broker positions with canonical sym, lotSize, and expiry from the master', async () => {
+    const posOpt: InstrumentRecord = {
+      id: 'NFO:NIFTY29DEC2626400CE',
+      ticker: 'NIFTY29DEC2626400CE',
+      name: 'NIFTY 29 Dec 2026 26400 CE',
+      exchange: 'NFO',
+      kind: 'option',
+      token: '51234',
+      tickSize: 0.05,
+      lotSize: 65,
+      deriv: { underlying: 'NIFTY', expiry: '2026-12-29', strike: 26400, right: 'CE' },
+      exchangeType: 2,
+      tradingSymbol: 'NIFTY26DEC26400CE',
+      tk: 'NIFTY29DEC2626400CE',
+      nm: 'NIFTY 29 DEC 2026 26400 CE',
+    };
+    const backend: TradeBackend = {
+      prepare: (x, q) => ({ method: 'POST', url: 'http://broker.test/order', headers: [], body: { symbol: x.tradingSymbol, qty: q.qty } }),
+      async place() {
+        return { orderId: 'ORD2' };
+      },
+      async cancel() {},
+      async orders() {
+        return [];
+      },
+      async positions() {
+        return [
+          { ticker: 'NIFTY26DEC26400CE', qty: -65, avgPrice: 12.5, product: 'NRML' },
+          { ticker: 'UNKNOWN_CONTRACT', qty: 10, avgPrice: 100, product: 'MIS' },
+        ];
+      },
+    };
+    const link = {
+      broker: 'kotak',
+      label: 'Kotak',
+      expiresAt: undefined,
+      close() {},
+      master: {
+        resolve: (id: string) => (id === posOpt.id ? posOpt : undefined),
+        resolveByTradingSymbol: (ts: string) => (ts === 'NIFTY26DEC26400CE' ? posOpt : undefined),
+        search: () => [],
+      },
+      ltp: async () => 12.5,
+      trade: backend,
+    } as unknown as BrokerLink;
+    const cfg = loadConfig({ TRADING_ENABLED: '1', TRADE_ALLOW_DIRECT: '1' });
+    const svc = new TradeService({ cfg, log: silentLogger, now: () => 1_000_000, fetchImpl: fetch });
+    const s = new PersonalSession('sid2', link, 1_000_000, () => {});
+    const rows = await svc.positions(s);
+    expect(rows).toEqual([
+      {
+        ticker: 'NIFTY26DEC26400CE',
+        qty: -65,
+        avgPrice: 12.5,
+        product: 'NRML',
+        sym: 'NFO:NIFTY29DEC2626400CE',
+        lotSize: 65,
+        expiry: '2026-12-29',
+      },
+      { ticker: 'UNKNOWN_CONTRACT', qty: 10, avgPrice: 100, product: 'MIS' },
+    ]);
+  });
 });
 
 describe('status', () => {

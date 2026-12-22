@@ -159,6 +159,7 @@ const SEARCH_UNDERLYINGS = 5;
 export class DerivativeBook {
   private readonly under = new Map<string, UnderlyingEntry>();
   private readonly seen = new Map<string, InstrumentRecord>();
+  private readonly byTs = new Map<string, { p: ParsedContract; leg: Leg; index: boolean }>();
   /** contracts stored */
   count = 0;
   /** rows an adapter offered that were not usable (counted, never thrown) */
@@ -210,6 +211,17 @@ export class DerivativeBook {
       } else {
         if (s.pe) return false;
         s.pe = leg;
+      }
+    }
+    const tsKey = c.tradingSymbol.trim().toUpperCase();
+    if (tsKey) {
+      const parsed: ParsedContract = isOpt
+        ? { exchange: ex, underlying, expiry, kind: c.kind, strike: Number(strikeText(c.strike as number)) }
+        : { exchange: ex, underlying, expiry, kind: 'FUT' };
+      // First entry wins unless an NFO entry replaced a BFO entry for the same underlying
+      const prev = this.byTs.get(tsKey);
+      if (!prev || (prev.p.exchange !== ex && ex === 'NFO')) {
+        this.byTs.set(tsKey, { p: parsed, leg, index: u.index });
       }
     }
     this.count++;
@@ -272,19 +284,37 @@ export class DerivativeBook {
     return leg ? { leg, index: u.index } : undefined;
   }
 
-  /** a contract id → its record, or undefined when there is no such live contract. Remembers it for `bySeen`. */
-  resolve(id: string): InstrumentRecord | undefined {
-    const p = parseContractId(id);
-    if (!p || p.expiry < this.today()) return undefined;
-    const hit = this.legOf(p);
-    if (!hit) return undefined;
-    const rec = this.record(p, hit.leg, hit.index);
+  private remember(rec: InstrumentRecord): InstrumentRecord {
     const key = `${rec.exchangeType}|${rec.token}`;
     if (!this.seen.has(key)) {
       if (this.seen.size >= SEEN_CAP) this.seen.delete(this.seen.keys().next().value as string); // oldest out
       this.seen.set(key, rec);
     }
     return rec;
+  }
+
+  /** a contract id → its record, or undefined when there is no such live contract. Remembers it for `bySeen`. */
+  resolve(id: string): InstrumentRecord | undefined {
+    const p = parseContractId(id);
+    if (!p || p.expiry < this.today()) return undefined;
+    const hit = this.legOf(p);
+    if (!hit) return undefined;
+    return this.remember(this.record(p, hit.leg, hit.index));
+  }
+
+  /** a broker's raw trading symbol (e.g. Kotak's "NIFTY26DEC26400CE") → its canonical record. Remembers it for `bySeen`. */
+  byTradingSymbol(ts: string): InstrumentRecord | undefined {
+    const key = ts.trim().toUpperCase();
+    if (!key) return undefined;
+    const entry = this.byTs.get(key);
+    if (entry && entry.p.expiry >= this.today()) {
+      const hit = this.legOf(entry.p);
+      // Verify the entry was not superseded when NFO overwrote BFO for the same underlying
+      if (hit && hit.leg.token === entry.leg.token) {
+        return this.remember(this.record(entry.p, hit.leg, hit.index));
+      }
+    }
+    return this.resolve(`NFO:${key}`) ?? this.resolve(`BFO:${key}`);
   }
 
   /** a contract that was opened earlier, found by its stream key (how a tick is traced back to its symbol) */

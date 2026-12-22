@@ -315,6 +315,12 @@ export interface BrokerPosition {
   ltp?: number;
   pnl?: number;
   product?: string;
+  /** HD Chart canonical symbol id ("NFO:NIFTY29DEC2626400CE"), enriched server-side from the broker's master list */
+  sym?: string;
+  /** contract lot size (e.g. 65 for NIFTY, 30 for BANKNIFTY, 120 for MIDCPNIFTY) when resolved */
+  lotSize?: number;
+  /** ISO expiry date ("2026-12-29") for derivatives when resolved */
+  expiry?: string;
 }
 
 /** The static-IP proxy, as far as the browser may know: never the username or password. */

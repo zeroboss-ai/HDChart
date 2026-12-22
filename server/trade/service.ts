@@ -164,7 +164,7 @@ export class TradeService {
   }
 
   private resolve(s: PersonalSession, req: OrderRequest) {
-    const rec = s.link.master.resolve(req.sym);
+    const rec = s.link.master.resolve(req.sym) ?? s.link.master.resolveByTradingSymbol?.(req.sym);
     if (!rec) throw new TradeError(404, 'unknown_symbol', 'This broker does not list that symbol.');
     return rec;
   }
@@ -250,7 +250,19 @@ export class TradeService {
   async positions(s: PersonalSession): Promise<BrokerPosition[]> {
     const backend = this.requireOn(s);
     try {
-      return await backend.positions(this.ctx(this.state(s)));
+      const rows = await backend.positions(this.ctx(this.state(s)));
+      const master = s.link.master;
+      if (!master.resolveByTradingSymbol) return rows;
+      return rows.map((p) => {
+        const rec = p.ticker ? master.resolveByTradingSymbol!(p.ticker) : undefined;
+        if (!rec) return p;
+        return {
+          ...p,
+          sym: rec.id,
+          ...(rec.lotSize && rec.lotSize > 0 ? { lotSize: rec.lotSize } : {}),
+          ...(rec.deriv?.expiry ? { expiry: rec.deriv.expiry } : {}),
+        };
+      });
     } catch (e) {
       throw this.asTradeError(e, 'positions');
     }

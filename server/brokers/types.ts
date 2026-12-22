@@ -64,6 +64,8 @@ export interface SymbolMaster {
   readonly fno?: FnoSource;
   /** a stream key → the symbol (the price guard needs it for contracts too) */
   byToken?(exchangeType: number, token: string): InstrumentRecord | undefined;
+  /** a broker's raw trading symbol (e.g. "NIFTY26DEC26400CE" or "RELIANCE-EQ") → canonical record */
+  resolveByTradingSymbol?(ts: string): InstrumentRecord | undefined;
 }
 
 export interface CandleBackend {

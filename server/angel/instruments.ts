@@ -189,6 +189,7 @@ const MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024;
 
 export class InstrumentMaster {
   private byId = new Map<string, InstrumentRecord>();
+  private byTs = new Map<string, InstrumentRecord>();
   private list: InstrumentRecord[] = [];
   private book: DerivativeBook;
   private timer: NodeJS.Timeout | null = null;
@@ -232,7 +233,16 @@ export class InstrumentMaster {
       list.push(rec);
     }
     if (list.length === 0) throw new Error('no in-scope instruments in master');
+    const byTs = new Map<string, InstrumentRecord>();
+    for (const r of list) {
+      const ts = r.tradingSymbol.trim().toUpperCase();
+      if (ts && !byTs.has(ts)) byTs.set(ts, r);
+    }
+    for (const r of list) {
+      if (r.tk && !byTs.has(r.tk)) byTs.set(r.tk, r);
+    }
     this.byId = byId;
+    this.byTs = byTs;
     this.list = list;
     this.book = book;
     this.source = source;
@@ -342,6 +352,13 @@ export class InstrumentMaster {
   /** futures / options that were opened earlier, by stream key (the share list is looked up by id, not by token) */
   byToken(exchangeType: number, token: string): InstrumentRecord | undefined {
     return exchangeType === NFO_EXCHANGE_TYPE || exchangeType === BFO_EXCHANGE_TYPE ? this.book.bySeen(exchangeType, token) : undefined;
+  }
+
+  /** a broker's raw trading symbol (e.g. "NIFTY30DEC2524000CE" or "RELIANCE-EQ") → canonical record */
+  resolveByTradingSymbol(ts: string): InstrumentRecord | undefined {
+    const key = ts.trim().toUpperCase();
+    if (!key) return undefined;
+    return this.book.byTradingSymbol(key) ?? this.byTs.get(key) ?? this.byId.get(`NSE:${key}`) ?? this.byId.get(`BSE:${key}`);
   }
 }
 
