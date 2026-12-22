@@ -11,18 +11,17 @@ import type { WidgetId } from '../../trader/layout';
 import { legsFromPositions, summarise } from '../../trader/payoff';
 import { planCost, planStrategy, KIND_NAME, MAX_LOTS, type StrategyKind, type TradeSide } from '../../trader/strategy';
 import { lastSession, seriesStats, straddleSeries, withLive, type SeriesPoint } from '../../trader/straddle';
-import { missingPick, planTicket, TICKET_MODES, WING_ROWS, wingsAllowed, type TicketMode, type TicketPicks } from '../../trader/ticket';
 import { ChartPanel } from '../ChartPanel';
 import { Trouble, useOiUnit } from '../fnoShared';
 import { OiCell, OiChart, OiChartControls, type OiMode } from '../OiPanels';
-import { Cell, useBasket, type Pick } from '../OptionChain';
-import { data, ensureSymbol, setPanelSymbol, toast, useSymbol } from '../store';
+import { Cell, useBasket } from '../OptionChain';
+import { data, ensureSymbol, toast, useSymbol } from '../store';
 import { paperBook, paperTick, tradeMode } from '../trade';
 import { PayoffChart, StraddleLine, useSize } from './charts';
 import { inr, inr2, lotsOf, signed, signedPct, tone } from './fmt';
 import { PositionsWidget } from './Cockpit';
 import { useTrader } from './session';
-import { chartShow, openOrder, openReview, setChartShow, setTicket, ticketMode, ticketWings, tradeLots } from './state';
+import { chartShow, openReview, setChartShow, tradeLots } from './state';
 
 // ------------------------------------------------------------------------------------------------ shared bits
 
@@ -120,11 +119,6 @@ function ChainBody() {
   const t = useTrader();
   const chain = t.chain!;
   const rev = paperTick.value;
-  const mode = ticketMode.value;
-  const wings = ticketWings.value;
-  const lots = tradeLots.value;
-  const live = tradeMode.value === 'live';
-  const [picks, setPicks] = useState<TicketPicks>({});
   const [unit] = useOiUnit();
   const boxRef = useRef<HTMLDivElement>(null);
   const centred = useRef('');
@@ -134,7 +128,7 @@ function ChainBody() {
   const peakCe = t.oi ? peakStrike(t.oi.rows, 'ce') : undefined;
   const peakPe = t.oi ? peakStrike(t.oi.rows, 'pe') : undefined;
   const withOi = !!t.oi;
-  const { basketMode, setBasketMode, basket, basketList, toggleBasketLeg, setBasketLots, resetBasket, renderBar, renderPopup } = useBasket(chain, (id) => t.px(id));
+  const { basket, basketList, toggleBasketLeg, setBasketLots, resetBasket, renderBar, renderPopup } = useBasket(chain, (id) => t.px(id));
 
   // what is held at each contract, in lots
   const held = useMemo(() => {
@@ -155,65 +149,12 @@ function ChainBody() {
     centre();
   }, [t.atm, chain]);
   useEffect(() => {
-    setPicks({});
     resetBasket();
   }, [chain.underlying, chain.expiry]);
 
-  const label = (strike: number, side: 'CE' | 'PE'): string => `${chain.underlying} ${expiryShort(chain.expiry)} ${strikeLabel(strike)} ${side}`;
   const spotLtp = t.spot?.ltp;
   const money = (side: 'CE' | 'PE', strike: number): boolean => (spotLtp === undefined ? false : side === 'CE' ? strike < spotLtp : strike > spotLtp);
 
-  // tapping a price: Single picks that contract, Straddle picks the strike, Strangle sets the call or the put side
-  const onPick = (p: Pick): void => {
-    if (p.strike === undefined || p.side === 'FUT') return;
-    const strike = p.strike;
-    const right = p.side;
-    setPicks((cur) => (mode === 'single' ? { single: { strike, right } } : mode === 'straddle' ? { strike } : right === 'CE' ? { ...cur, call: strike } : { ...cur, put: strike }));
-  };
-  const switchMode = (m: TicketMode): void => {
-    if (m === mode) return;
-    setTicket(m, wings);
-    setPicks((cur) => (m === 'straddle' && cur.single ? { strike: cur.single.strike } : m === 'strangle' && cur.single ? (cur.single.right === 'CE' ? { call: cur.single.strike } : { put: cur.single.strike }) : {}));
-  };
-  const isPicked = (strike: number, right: 'CE' | 'PE'): boolean =>
-    mode === 'single' ? picks.single?.strike === strike && picks.single.right === right : mode === 'straddle' ? picks.strike === strike : right === 'CE' ? picks.call === strike : picks.put === strike;
-
-  const need = missingPick(mode, picks);
-  const planFor = (side: TradeSide) => planTicket({ mode, side, lots, rows, picks, wings, expiry: chain.expiry });
-  const sellPlan = planFor('SELL');
-  const buyPlan = planFor('BUY');
-  const net = (r: typeof sellPlan): number | undefined => (r.ok ? planCost(r.plan, t.ltp).net : undefined);
-  const sellNet = net(sellPlan);
-  const buyNet = net(buyPlan);
-  const sel = mode === 'single' ? (picks.single ? [{ strike: picks.single.strike, right: picks.single.right }] : []) : mode === 'straddle' ? (picks.strike !== undefined ? [{ strike: picks.strike, right: 'CE' as const }, { strike: picks.strike, right: 'PE' as const }] : []) : [...(picks.put !== undefined ? [{ strike: picks.put, right: 'PE' as const }] : []), ...(picks.call !== undefined ? [{ strike: picks.call, right: 'CE' as const }] : [])];
-  const idOf = (strike: number, right: 'CE' | 'PE'): string | undefined => rows.find((r) => r.strike === strike)?.[right === 'CE' ? 'ce' : 'pe']?.id;
-  const prices = sel.map((s) => ({ ...s, id: idOf(s.strike, s.right), px: idOf(s.strike, s.right) ? t.ltp(idOf(s.strike, s.right) as string) : undefined }));
-  const combined = prices.length > 0 && prices.every((p) => p.px !== undefined) ? prices.reduce((a, p) => a + (p.px as number), 0) : undefined;
-  const units = t.lot ? lots * t.lot : undefined;
-  const pickName = mode === 'straddle' && picks.strike !== undefined ? `${strikeLabel(picks.strike)} straddle` : mode === 'strangle' && picks.put !== undefined && picks.call !== undefined ? `${strikeLabel(picks.put)}/${strikeLabel(picks.call)} strangle` : '';
-
-  const go = (side: TradeSide): void => {
-    const r = planFor(side);
-    if (!r.ok) {
-      toast('Cannot plan this', r.message, 'warn', 8000);
-      return;
-    }
-    if (live && mode === 'single' && picks.single) {
-      // a real order: the order sheet (its own quantity, price and product), never placed straight from here
-      const leg = r.plan.legs[0];
-      openOrder({ id: leg.sym, side, label: label(leg.strike, leg.right), lot: leg.lot });
-      return;
-    }
-    openReview(r.plan);
-  };
-  const sheet = (side: TradeSide): void => {
-    const s = picks.single;
-    const id = s ? idOf(s.strike, s.right) : undefined;
-    const leg = s ? rows.find((r) => r.strike === s.strike)?.[s.right === 'CE' ? 'ce' : 'pe'] : undefined;
-    if (s && id && leg) openOrder({ id, side, label: label(s.strike, s.right), lot: leg.lot });
-  };
-
-  const cashText = (v: number | undefined): string => (v === undefined ? '' : v >= 0 ? ` · collect ₹${inr(v)}` : ` · pay ₹${inr(-v)}`);
   return (
     <div class="tw-chain">
       <div class="tm-chain-top">
@@ -225,23 +166,17 @@ function ChainBody() {
           ))}
         </div>
         <div class="tm-chain-acts">
-          <button
-            type="button"
-            class={`btn oc-basket-toggle${basketMode ? ' on' : ''}`}
-            data-testid="tm-basket-toggle"
-            aria-pressed={basketMode}
-            onClick={() => setBasketMode((v) => !v)}
-          >
-            <ShoppingBasket size={13} />
-            <span>{basketMode ? `Basket: ON${basketList.length ? ` · ${basketList.length}` : ''}` : 'Basket'}</span>
-          </button>
+          <span class="oc-basket-badge" data-testid="tm-basket-count">
+            <ShoppingBasket size={12} />
+            <span>Basket{basketList.length ? ` · ${basketList.length}` : ''}</span>
+          </span>
           <button class="tw-mini" title="Scroll to the money strike" aria-label="Scroll to the money strike" onClick={centre}>
             <Crosshair size={14} />
           </button>
         </div>
       </div>
       <div class="oc-table" ref={boxRef} data-testid="tm-chain-table">
-        <div class={`oc-row oc-hdr${withOi ? ' with-oi' : ''}${basketMode ? ' basket' : ''}`} aria-hidden="true">
+        <div class={`oc-row oc-hdr basket${withOi ? ' with-oi' : ''}`} aria-hidden="true">
           {withOi ? <div class="oc-th ce">OI</div> : null}
           <div class="oc-th ce">CALL</div>
           <div class="oc-th">STRIKE</div>
@@ -255,9 +190,9 @@ function ChainBody() {
           const cePx = r.ce ? t.px(r.ce.id) : undefined;
           const pePx = r.pe ? t.px(r.pe.id) : undefined;
           return (
-            <div key={r.strike} class={`oc-row${withOi ? ' with-oi' : ''}${basketMode ? ' basket' : ''}${i === t.atm ? ' atm' : ''}${cePx || pePx || (i >= t.win.from && i <= t.win.to) ? ' live' : ''}`} data-atm={i === t.atm ? '1' : undefined} data-strike={r.strike}>
+            <div key={r.strike} class={`oc-row basket${withOi ? ' with-oi' : ''}${i === t.atm ? ' atm' : ''}${cePx || pePx || (i >= t.win.from && i <= t.win.to) ? ' live' : ''}`} data-atm={i === t.atm ? '1' : undefined} data-strike={r.strike}>
               {withOi ? <OiCell leg={oiRows.get(r.strike)?.ce} side="ce" max={oiMax} unit={unit} lot={t.lot} strike={r.strike} tag={r.strike === peakCe ? 'R' : undefined} /> : null}
-              <Cell leg={r.ce} side="CE" strike={r.strike} px={cePx} itm={money('CE', r.strike)} picked={isPicked(r.strike, 'CE')} onPick={onPick} basketMode={basketMode} basketLeg={r.ce ? basket.get(r.ce.id) : undefined} onToggleBasket={toggleBasketLeg} onSetLots={setBasketLots} />
+              <Cell leg={r.ce} side="CE" strike={r.strike} px={cePx} itm={money('CE', r.strike)} basketLeg={r.ce ? basket.get(r.ce.id) : undefined} onToggleBasket={toggleBasketLeg} onSetLots={setBasketLots} />
               <div class="oc-strike">
                 {hc ? (
                   <i class={`pos ce ${hc > 0 ? 'long' : 'short'}`} title={`${hc > 0 ? 'Long' : 'Short'} ${Math.abs(hc)} in this call`}>
@@ -271,80 +206,13 @@ function ChainBody() {
                   </i>
                 ) : null}
               </div>
-              <Cell leg={r.pe} side="PE" strike={r.strike} px={pePx} itm={money('PE', r.strike)} picked={isPicked(r.strike, 'PE')} onPick={onPick} basketMode={basketMode} basketLeg={r.pe ? basket.get(r.pe.id) : undefined} onToggleBasket={toggleBasketLeg} onSetLots={setBasketLots} />
+              <Cell leg={r.pe} side="PE" strike={r.strike} px={pePx} itm={money('PE', r.strike)} basketLeg={r.pe ? basket.get(r.pe.id) : undefined} onToggleBasket={toggleBasketLeg} onSetLots={setBasketLots} />
               {withOi ? <OiCell leg={oiRows.get(r.strike)?.pe} side="pe" max={oiMax} unit={unit} lot={t.lot} strike={r.strike} tag={r.strike === peakPe ? 'S' : undefined} /> : null}
             </div>
           );
         })}
       </div>
-      {basketMode ? renderBar() : (
-      <div class="tk" data-testid="tm-chain-sel">
-        <div class="tk-top">
-          <div class="tm-seg" role="group" aria-label="What to trade">
-            {TICKET_MODES.map((m) => (
-              <button key={m.id} class={mode === m.id ? 'on' : ''} aria-pressed={mode === m.id} data-testid={`tk-mode-${m.id}`} onClick={() => switchMode(m.id)}>
-                {m.label}
-              </button>
-            ))}
-          </div>
-          <LotsStepper testId="tk-lots" lot={t.lot} />
-        </div>
-        <div class="tk-info num" data-testid="tk-info">
-          {need ? (
-            <span class="muted">{need}</span>
-          ) : mode === 'single' && picks.single ? (
-            <>
-              <b>{label(picks.single.strike, picks.single.right)}</b>
-              <span class="muted">
-                {' '}
-                · lot {t.lot ?? '?'}
-                {prices[0]?.px !== undefined ? ` · ${formatPrice(prices[0].px, 2)}` : ''}
-                {prices[0]?.px !== undefined && units ? ` · ₹${inr(prices[0].px * units)} for ${lots} lot${lots === 1 ? '' : 's'}` : ''}
-              </span>
-            </>
-          ) : (
-            <>
-              <b>{pickName}</b>
-              <span class="muted">
-                {' '}
-                · {prices.map((p) => `${p.right} ${p.px !== undefined ? formatPrice(p.px, 2) : '·'}`).join(' + ')}
-                {combined !== undefined ? ` = ${formatPrice(combined, 2)}` : ''}
-                {combined !== undefined && units ? ` · ₹${inr(combined * units)} for ${lots} lot${lots === 1 ? '' : 's'}` : ''}
-              </span>
-            </>
-          )}
-        </div>
-        {!need && !sellPlan.ok && !buyPlan.ok ? (
-          <div class="cp-warn" role="alert" data-testid="tk-problem">
-            {sellPlan.message}
-          </div>
-        ) : null}
-        <div class="tk-btns">
-          {wingsAllowed(mode, 'SELL') ? (
-            <label class="tk-wings" title={`When selling, also buy a call ${WING_ROWS} strikes above the sold call and a put ${WING_ROWS} strikes below the sold put, so the loss has a limit. You see the exact strikes before anything is placed.`}>
-              <input type="checkbox" data-testid="tk-wings" checked={wings} onChange={(e) => setTicket(mode, (e.currentTarget as HTMLInputElement).checked)} /> Hedge wings
-            </label>
-          ) : null}
-          <span class="spacer" />
-          {mode === 'single' && picks.single ? (
-            <button class="btn" data-testid="tm-open-chart" title="Show this contract on the chart" onClick={() => idOf(picks.single!.strike, picks.single!.right) && setPanelSymbol(t.panel.id, idOf(picks.single!.strike, picks.single!.right) as string)}>
-              Chart
-            </button>
-          ) : null}
-          {mode === 'single' && picks.single ? (
-            <button class="btn" data-testid="tm-order-sheet" title="Limit, stop-loss and other order types" onClick={() => sheet('BUY')}>
-              Limit / SL…
-            </button>
-          ) : null}
-          <button class="btn oc-sell" data-testid="tm-sell" disabled={!sellPlan.ok} onClick={() => go('SELL')} title={sellPlan.ok ? 'Review, then sell' : sellPlan.message}>
-            Sell{cashText(sellNet)}
-          </button>
-          <button class="btn oc-buy" data-testid="tm-buy" disabled={!buyPlan.ok} onClick={() => go('BUY')} title={buyPlan.ok ? 'Review, then buy' : buyPlan.message}>
-            Buy{cashText(buyNet)}
-          </button>
-        </div>
-      </div>
-      )}
+      {renderBar()}
       {renderPopup()}
     </div>
   );

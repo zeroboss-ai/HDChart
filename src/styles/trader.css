@@ -112,15 +112,19 @@ body.dk-dragging iframe { pointer-events: none; }
 .tw-chain { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .tw-chain .oc-exp { align-items: center; }
 .tw-chain .oc-table { min-height: 0; }
-.tw-chain .oc-row { position: relative; min-height: 32px; }
-.tw-chain .oc-row.basket.with-oi { grid-template-columns: minmax(0, 0.72fr) minmax(0, 1.25fr) 68px minmax(0, 1.25fr) minmax(0, 0.72fr); }
-.tw-chain .oc-bcell { padding: 3px 5px; }
-.tw-chain .oc-btop { gap: 4px; }
+.tw-chain .oc-row { position: relative; min-height: 29px; }
+.tw-chain .oc-row.basket.with-oi { grid-template-columns: minmax(0, 0.68fr) minmax(0, 1.38fr) 58px minmax(0, 1.38fr) minmax(0, 0.68fr); }
+.tw-chain .oc-bcell { padding: 2px 4px; }
+.tw-chain .oc-btop { flex-direction: row; align-items: center; justify-content: space-between; gap: 4px; }
+.tw-chain .oc-bcell.pe .oc-btop { flex-direction: row-reverse; }
+.tw-chain .oc-bpx .c { display: none; }
+.tw-chain .oc-oi { padding: 1px 4px; font-size: calc(11px * var(--ts, 1)); flex-direction: row; align-items: center; }
+.tw-chain .oc-oi.ce { justify-content: flex-end; }
+.tw-chain .oc-oi.pe { justify-content: flex-start; }
+.tw-chain .oc-oi .d { display: none; }
 .tw-chain .oc-exp { flex: 1; min-width: 0; gap: 4px; padding: 5px 8px; border-bottom: 0; }
 .tm-chain-top { display: flex; align-items: center; flex: none; border-bottom: 1px solid var(--border); background: var(--panel); }
 .tm-chain-acts { display: inline-flex; align-items: center; gap: 5px; flex: none; padding: 4px 8px 4px 4px; border-left: 1px solid var(--border); }
-.tw-chain .oc-basket-toggle { flex: none; height: 26px; padding: 0 9px; font-size: calc(12px * var(--ts, 1)); font-weight: 650; gap: 5px; border: 1px solid var(--border-strong); border-radius: 7px; background: var(--panel-2); color: var(--text); display: inline-flex; align-items: center; white-space: nowrap; }
-.tw-chain .oc-basket-toggle.on { background: #dc2626; border-color: #dc2626; color: #fff; }
 .tw-chain .oc-basket-bar { margin: 4px 6px 6px; padding: 7px 10px; }
 .tw-chain .oc-cell .p { font-size: calc(13.5px * var(--ts, 1)); }
 .tw-chain .oc-strike { position: relative; }
