@@ -153,6 +153,7 @@ export const MARKET_EXCHANGES = {
   KRX: { name: 'Seoul (KRX)', session: 'krx', suffix: '.KS', currency: 'KRW', tick: 1, numeric: true },
   TWSE: { name: 'Taipei (TWSE)', session: 'twse', suffix: '.TW', currency: 'TWD', tick: 0.05, numeric: true },
   SGX: { name: 'Singapore (SGX)', session: 'sgx', suffix: '.SI', currency: 'SGD', tick: 0.01 },
+  NSEIX: { name: 'NSE IX (GIFT City)', session: 'sgx', suffix: '', currency: 'USD', tick: 0.5, indicesOnly: true },
   ASX: { name: 'Sydney (ASX)', session: 'asx', suffix: '.AX', currency: 'AUD', tick: 0.01 },
 } as const satisfies Record<string, ExchangeSpec>;
 
@@ -246,12 +247,14 @@ const INDICES: IndexRow[] = [
 
 // Global commodity & equity index futures on Yahoo Finance (trade ~23 h/day Sun–Fri, mapped to fx24x5).
 const FUTURES: IndexRow[] = [
+  ['NSEIX', 'GIFTNIFTY', 'GIFT Nifty 50 Futures (NSE IX)', 'NSEIX:NIFTY1!', 'GIFT NIFTY NIFTY50 NSEIX'],
   ['US', 'GOLD', 'Gold Futures (COMEX)', 'GC=F', 'XAU XAUUSD GOLDCOMEX GC=F'],
   ['US', 'SILVER', 'Silver Futures (COMEX)', 'SI=F', 'XAG XAGUSD SILVERCOMEX SI=F'],
   ['US', 'CRUDE', 'WTI Crude Oil Futures', 'CL=F', 'OIL WTI CRUDEOIL CL=F'],
   ['US', 'BRENT', 'Brent Crude Oil Futures', 'BZ=F', 'OIL BRENT BRENTCRUDE BZ=F'],
   ['US', 'NATGAS', 'Natural Gas Futures', 'NG=F', 'GAS NATURALGAS NG=F'],
   ['US', 'COPPER', 'Copper Futures (COMEX)', 'HG=F', 'COPPER HG=F'],
+  ['US', 'PLATINUM', 'Spot Platinum (XPT/USD)', 'PL=F', 'XPT XPTUSD PLATINUM PL=F'],
   ['US', 'ES_FUT', 'E-mini S&P 500 Futures', 'ES=F', 'SP500 FUTURES ES=F'],
   ['US', 'NQ_FUT', 'E-mini Nasdaq-100 Futures', 'NQ=F', 'NASDAQ FUTURES NQ=F'],
   ['US', 'YM_FUT', 'E-mini Dow Futures', 'YM=F', 'DOW FUTURES YM=F'],
@@ -451,6 +454,6 @@ export function searchMarkets(q: string, scope: MarketScope = 'all', limit = 30)
 // ------------------------------------------------------------------------------------------------ suggestions (empty search box)
 
 export const FEATURED: Record<'us' | 'world', string[]> = {
-  us: ['US:SPX', 'US:NDX', 'US:DJI', 'US:GOLD', 'US:SILVER', 'US:CRUDE', 'US:BRENT', 'US:RUT', 'US:VIX', 'US:AAPL', 'US:MSFT', 'US:NVDA', 'US:GOOGL', 'US:AMZN', 'US:META', 'US:TSLA', 'US:SPY', 'US:QQQ'],
-  world: ['LSE:UKX', 'XETRA:DAX', 'EPA:CAC40', 'EU:SX5E', 'TSE:N225', 'HKEX:HSI', 'SSE:SSEC', 'KRX:KOSPI', 'ASX:XJO', 'TSX:GSPTSE', 'TWSE:TWII', 'TSE:7203', 'HKEX:0700', 'LSE:SHEL', 'XETRA:SAP', 'TWSE:2330'],
+  us: ['US:SPX', 'US:NDX', 'US:DJI', 'US:GOLD', 'US:SILVER', 'US:CRUDE', 'US:BRENT', 'US:NATGAS', 'US:COPPER', 'US:PLATINUM', 'US:RUT', 'US:VIX', 'US:AAPL', 'US:MSFT', 'US:NVDA', 'US:GOOGL', 'US:AMZN', 'US:META', 'US:TSLA', 'US:SPY', 'US:QQQ'],
+  world: ['NSEIX:GIFTNIFTY', 'LSE:UKX', 'XETRA:DAX', 'EPA:CAC40', 'EU:SX5E', 'TSE:N225', 'HKEX:HSI', 'SSE:SSEC', 'KRX:KOSPI', 'ASX:XJO', 'TSX:GSPTSE', 'TWSE:TWII', 'TSE:7203', 'HKEX:0700', 'LSE:SHEL', 'XETRA:SAP', 'TWSE:2330'],
 };

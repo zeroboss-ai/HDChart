@@ -214,7 +214,9 @@ export function createApp(hub: Hub): express.Express {
     const lim = limRaw === undefined ? 20 : num(limRaw);
     if (!Number.isInteger(lim) || lim < 1 || lim > 50) throw new HttpError(400, 'bad_query', 'limit must be 1–50');
     const scope = req.query.scope;
-    if (scope !== undefined && scope !== 'in' && scope !== 'fx') throw new HttpError(400, 'bad_query', 'scope must be in or fx');
+    if (scope !== undefined && scope !== 'in' && scope !== 'fx' && scope !== 'us' && scope !== 'world') {
+      throw new HttpError(400, 'bad_query', 'scope must be in, fx, us or world');
+    }
     res.json(hub.search(hub.identityFromHeaders(req.headers.cookie), q, lim, scope));
   });
 

@@ -29,6 +29,7 @@ import { BrokerError } from './errors';
 import { checkCandleTimes } from './guard';
 import { callJson } from './http';
 import { makeRecord, searchRecords, toHubSymbol } from './symbols';
+import { fetchTradingViewCandles, fetchTradingViewLiveQuote, resolveTradingViewSymbol } from './tradingview';
 import type { CandleBackend, PublicLink, SymbolMaster, UpstreamEvents, UpstreamLike, UpstreamState, UpSub } from './types';
 
 /** exchangeType used for forex records (the real exchanges use SEG.*; this one is ours) */
@@ -442,6 +443,19 @@ export class YahooCandles implements CandleBackend {
     if (!iv) throw new BrokerError(`unsupported interval ${base}`, 'bad_request');
     const y = yahooSymbolOf(rec);
     if (!y) throw new BrokerError('The free delayed feed does not carry this symbol.', 'bad_request');
+    const tvSym = resolveTradingViewSymbol(y, rec.exchange);
+    if (tvSym) {
+      let rows = await fetchTradingViewCandles(tvSym, base, from, to);
+      if (base === '1d') {
+        const seen = new Map<number, CandleRow>();
+        for (const r of rows) {
+          const t = Math.round(r[0] / DAY_SEC) * DAY_SEC;
+          seen.set(t, [t, r[1], r[2], r[3], r[4], r[5]]);
+        }
+        rows = [...seen.values()].sort((p, q) => p[0] - q[0]);
+      }
+      if (rows.length > 0 || y === 'NSEIX:NIFTY1!') return { rows, dropped: 0 };
+    }
     // Yahoo refuses intraday requests that reach too far back: ask only for what it serves, and answer "nothing" for the rest
     const earliest = Math.floor(this.now() / 1000) - iv.lookbackDays * DAY_SEC;
     const a = Math.max(from, earliest);
@@ -492,6 +506,7 @@ export interface DelayedPollerOptions {
   events: UpstreamEvents;
   http: YahooHttp;
   master: PublicMaster;
+  fetchImpl?: typeof fetch;
   now?: () => number;
 }
 
@@ -598,6 +613,27 @@ export class DelayedPoller implements UpstreamLike {
       /** one symbol: ask, publish, schedule its next look (or its retry) */
       const pollOne = async (w: Watched): Promise<void> => {
         try {
+          const tvSym = resolveTradingViewSymbol(w.ysym, w.exchangeType === FX_SEG ? 'FX' : 'US');
+          if (tvSym) {
+            const tvq = await fetchTradingViewLiveQuote(this.o.fetchImpl ?? fetch, tvSym);
+            if (this.closed) return;
+            if (tvq && tvq.ltp > 0) {
+              const t = this.now();
+              this.emit(w, {
+                ltp: tvq.ltp,
+                ts: tvq.ts,
+                ...(tvq.open !== undefined ? { open: tvq.open } : {}),
+                ...(tvq.high !== undefined ? { high: tvq.high } : {}),
+                ...(tvq.low !== undefined ? { low: tvq.low } : {}),
+                ...(tvq.prevClose !== undefined ? { prevClose: tvq.prevClose } : {}),
+              });
+              w.fails = 0;
+              w.nextAt = t + this.cadence(w, t);
+              ok++;
+              return;
+            }
+            if (w.ysym === 'NSEIX:NIFTY1!') throw new BrokerError(`No TradingView quote for ${w.ysym}`, 'server');
+          }
           const j = await this.o.http.chart(w.ysym, { interval: '1d', range: '1d' }, 'Yahoo Finance price');
           if (this.closed) return;
           const t = this.now();
@@ -700,9 +736,15 @@ export function createYahooLink(o: YahooLinkOptions): PublicLink & { readonly ma
     async ltp(rec) {
       const y = yahooSymbolOf(rec);
       if (!y) throw new BrokerError('The free delayed feed does not carry this symbol.', 'bad_request');
+      const tvSym = resolveTradingViewSymbol(y, rec.exchange);
+      if (tvSym) {
+        const tvq = await fetchTradingViewLiveQuote(o.fetchImpl, tvSym);
+        if (tvq && tvq.ltp > 0) return tvq.ltp;
+        if (y === 'NSEIX:NIFTY1!') throw new BrokerError(`No TradingView quote for ${y}`, 'server');
+      }
       return parseQuote(await http.chart(y, { interval: '1d', range: '1d' }, 'Yahoo Finance price'), y, o.now()).ltp;
     },
-    makeUpstream: (events) => new DelayedPoller({ cfg: o.cfg, log: o.log, events, http, master, now: o.now }),
+    makeUpstream: (events) => new DelayedPoller({ cfg: o.cfg, log: o.log, events, http, master, fetchImpl: o.fetchImpl, now: o.now }),
     close() {
       bucket.close();
     },

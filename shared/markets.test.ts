@@ -122,7 +122,7 @@ describe('the built-in symbol list', () => {
       expect(ids.has(m.id), `duplicate ${m.id}`).toBe(false);
       ids.add(m.id);
       expect(m.name.length).toBeGreaterThan(1);
-      expect(m.y, m.id).toMatch(/^\^?[A-Z0-9][A-Z0-9.=-]*$/);
+      expect(m.y, m.id).toMatch(/^(?:\^?[A-Z0-9][A-Z0-9.=-]*|[A-Z]+:[A-Z0-9!._-]+)$/);
       if (m.kind === 'stock') expect(m.y).toBe(`${m.ticker}${MARKET_EXCHANGES[m.ex].suffix}`);
     }
   });
@@ -132,6 +132,7 @@ describe('the built-in symbol list', () => {
     expect(count('US', 'index')).toBeGreaterThanOrEqual(7);
     for (const ex of Object.keys(MARKET_EXCHANGES) as MarketCode[]) {
       if (ex === 'EU') expect(count(ex, 'index')).toBeGreaterThan(0);
+      else if (ex === 'NSEIX') expect(count(ex, 'future')).toBeGreaterThan(0);
       else expect(count(ex, 'stock'), ex).toBeGreaterThan(0);
     }
     for (const id of ['US:SPX', 'US:DJI', 'US:IXIC', 'US:NDX', 'US:VIX', 'LSE:UKX', 'XETRA:DAX', 'EPA:CAC40', 'TSE:N225', 'HKEX:HSI', 'SSE:SSEC', 'KRX:KOSPI', 'ASX:XJO']) {

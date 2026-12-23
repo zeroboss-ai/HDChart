@@ -17,7 +17,7 @@ import { FieldError, validateFields } from './brokers/fields';
 import { brokerInfos, getBroker } from './brokers/registry';
 import { MasterCache, type BrokerLink, type CandleBackend, type ConnectContext, type FnoSource, type OiSource, type SymbolMaster, type UpstreamLike } from './brokers/types';
 import { YAHOO_NOTE, createYahooLink, searchFx } from './brokers/yahoo';
-import { isMarketCode, isPublicOnlyId } from '../shared/markets';
+import { MARKET_EXCHANGES, isMarketCode, isPublicOnlyId, searchMarkets } from '../shared/markets';
 import { COOKIE_PERSONAL, MAX_PERSONAL_ACCOUNTS, PersonalSession, PersonalSessions, parsePersonalIds } from './personal';
 import { COOKIE_SID, COOKIE_UNLOCK, OwnerAuth, UnlockGate, UserSession, UserSessions, parseCookies } from './auth';
 import { ClientConn, type Access, type ClientHost, type Transport } from './clients';
@@ -249,8 +249,20 @@ export class Hub implements ClientHost {
    * Symbol search. `scope` narrows it: 'fx' = forex only, 'in' = Indian symbols only; none = the visitor's own list plus forex
    * (forex always comes from the free delayed feed, whichever broker is connected).
    */
-  search(id: Identity, q: string, limit: number, scope?: 'in' | 'fx'): HubSymbol[] {
+  search(id: Identity, q: string, limit: number, scope?: 'in' | 'fx' | 'us' | 'world'): HubSymbol[] {
     if (scope === 'fx') return this.publicLink ? searchFx(q, limit) : [];
+    if (scope === 'us' || scope === 'world') {
+      if (!this.publicLink) return [];
+      return searchMarkets(q, scope, limit).map((m) => ({
+        id: m.id,
+        ticker: m.ticker,
+        name: m.name,
+        exchange: m.ex,
+        kind: m.kind,
+        token: m.y,
+        tickSize: MARKET_EXCHANGES[m.ex].tick,
+      }));
+    }
     const a = this.feedAccess(id);
     if (scope === 'in' && a.pub && this.publicLink) return this.publicLink.master.searchIndia(q, limit);
     const own = this.masterFor(a).search(q, limit);
