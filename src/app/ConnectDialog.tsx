@@ -11,6 +11,7 @@ import { WrongPassphrase, MIN_PASSPHRASE } from '../data/brokerStore';
 import { ConnectError, FormError, validateForm, type FormProblem } from '../data/connect';
 import { isTotpCode, isTotpSecret, secondsLeft, totpCode } from '../data/totp';
 import type { PersonalState } from '../data/personal';
+import type { SavedAccountSummary } from '../data/savedAccounts';
 import { data, dialog, toast, useProviderStatus } from './store';
 import { StaticIpCard } from './StaticIp';
 import { refreshTradeStatus, syncConnectedAccounts, tradeStatus, tradeStatusNote } from './trade';
@@ -159,8 +160,9 @@ export function ConnectDialog() {
   const client = data.india.client;
   const personal = data.personal;
   const vault = personal.vault;
+  const savedStore = personal.savedAccounts;
   const status = useProviderStatus(data.india);
-  useRefresh((cb) => client.onChange(cb), (cb) => personal.onChange(cb), (cb) => vault.onChange(cb));
+  useRefresh((cb) => client.onChange(cb), (cb) => personal.onChange(cb), (cb) => vault.onChange(cb), (cb) => savedStore.onChange(cb));
 
   const [session, setSession] = useState<SessionInfo | null>(client.session);
   const [loaded, setLoaded] = useState(false);
@@ -170,6 +172,9 @@ export function ConnectDialog() {
   const [values, setValues] = useState<Record<string, string>>({});
   const [alias, setAlias] = useState('');
   const [totpMode, setTotpMode] = useState<'daily' | 'auto'>('daily');
+  const [rowTotp, setRowTotp] = useState<Record<string, string>>({});
+  const [rowPass, setRowPass] = useState<Record<string, string>>({});
+  const [rowErr, setRowErr] = useState<Record<string, string>>({});
   const [show, setShow] = useState(false);
   const [remember, setRemember] = useState(vault.persistent);
   const [lock, setLock] = useState(false);
@@ -342,6 +347,76 @@ export function ConnectDialog() {
     toast('Saved details removed from this device');
   };
 
+  const savedList: SavedAccountSummary[] = savedStore.list();
+
+  const loadSavedIntoForm = async (p: SavedAccountSummary) => {
+    const lockedRow = savedStore.isEncrypted(p.id) && !savedStore.isReadable(p.id);
+    try {
+      const f = await savedStore.open(p.id, lockedRow ? rowPass[p.id] : undefined);
+      if (!f) return;
+      setSel(p.broker);
+      setValues(f);
+      setAlias(p.alias ?? '');
+      setTotpMode(p.loginMode);
+      setErr('');
+      setRowErr((cur) => ({ ...cur, [p.id]: '' }));
+    } catch (e) {
+      setRowErr((cur) => ({ ...cur, [p.id]: e instanceof WrongPassphrase ? 'Wrong passphrase.' : e instanceof Error ? e.message : 'Enter passphrase first.' }));
+    }
+  };
+
+  const quickLoginSaved = async (p: SavedAccountSummary) => {
+    const bInfo = catalog?.find((b) => b.id === p.broker);
+    if (!bInfo) return;
+    const lockedRow = savedStore.isEncrypted(p.id) && !savedStore.isReadable(p.id);
+    if (lockedRow && !rowPass[p.id]) {
+      setRowErr((cur) => ({ ...cur, [p.id]: 'Enter passphrase first.' }));
+      return;
+    }
+    setRowErr((cur) => ({ ...cur, [p.id]: '' }));
+    let savedFields: Record<string, string> | null;
+    try {
+      savedFields = await savedStore.open(p.id, lockedRow ? rowPass[p.id] : undefined);
+    } catch (e) {
+      setRowErr((cur) => ({ ...cur, [p.id]: e instanceof WrongPassphrase ? 'Wrong passphrase.' : e instanceof Error ? e.message : 'Could not open saved details.' }));
+      return;
+    }
+    if (!savedFields) return;
+    const tf = bInfo.fields.find((f) => f.kind === 'totp');
+    const codeVal = (rowTotp[p.id] ?? '').trim();
+    const merged: Record<string, string> = { ...savedFields };
+    const useDaily = p.loginMode === 'daily' || (tf && isTotpCode(codeVal));
+    if (tf && useDaily) {
+      if (!isTotpCode(codeVal)) {
+        setRowErr((cur) => ({ ...cur, [p.id]: 'Enter today’s 6-digit TOTP code.' }));
+        return;
+      }
+      merged[tf.key] = codeVal;
+    }
+    setBusy(true);
+    try {
+      const r = await personal.signIn(bInfo, merged, {
+        remember: true,
+        alias: p.alias,
+        loginMode: useDaily ? 'daily' : 'auto',
+      });
+      await done();
+      setRowTotp((cur) => ({ ...cur, [p.id]: '' }));
+      setRowPass((cur) => ({ ...cur, [p.id]: '' }));
+      const total = client.session?.accounts?.length ?? 1;
+      toast(`Connected to ${r.connected.label}`, total > 1 ? `${total} broker accounts active` : useDaily ? 'Connected for today (TOTP)' : 'Auto-login daily enabled');
+    } catch (e) {
+      setRowErr((cur) => ({ ...cur, [p.id]: e instanceof Error ? e.message : 'Sign-in failed.' }));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const forgetSavedProfile = (p: SavedAccountSummary) => {
+    savedStore.forget(p.id);
+    toast(`Removed ${p.label} from saved accounts`);
+  };
+
   const unlockOwner = async () => {
     setBusy(true);
     setCodeErr('');
@@ -464,6 +539,73 @@ export function ConnectDialog() {
               </div>
             ) : null}
             {connected ? sip : null}
+
+            {personalOn && savedList.length > 0 ? (
+              <div class="conn-card conn-list" data-testid="saved-accounts">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <b>Saved accounts on this device ({savedList.length})</b>
+                  <span class="muted" style="font-size:calc(11.5px * var(--ts, 1))">Just enter today’s 6-digit TOTP to reconnect</span>
+                </div>
+                {savedList.map((p) => {
+                  const isLive = accounts.some((a) => a.label.toLowerCase() === p.label.toLowerCase());
+                  const lockedRow = savedStore.isEncrypted(p.id) && !savedStore.isReadable(p.id);
+                  const needsTotp = p.loginMode === 'daily';
+                  return (
+                    <div key={p.id} class="saved-row" data-testid={`saved-acct-${p.id}`}>
+                      <div class="saved-top">
+                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;flex:1">
+                          <b>{p.label}</b>
+                          {isLive ? <span class="lp-exp">Live</span> : needsTotp ? <span class="lp-prod">Needs TOTP</span> : <span class="lp-exp">Auto daily</span>}
+                          {p.encrypted ? <Lock size={11} class="muted" /> : null}
+                        </div>
+                        <div style="display:flex;align-items:center;gap:5px;flex:none">
+                          <button type="button" class="btn sm" disabled={busy} onClick={() => void loadSavedIntoForm(p)}>
+                            Edit
+                          </button>
+                          <button type="button" class="ibtn" aria-label={`Remove ${p.label}`} title={`Remove ${p.label}`} disabled={busy} onClick={() => forgetSavedProfile(p)}>
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </div>
+                      {!isLive ? (
+                        <div class="saved-actions">
+                          {lockedRow ? (
+                            <input
+                              class="input saved-in"
+                              type="password"
+                              autocomplete="off"
+                              placeholder="Passphrase"
+                              value={rowPass[p.id] ?? ''}
+                              onInput={(e) => setRowPass((cur) => ({ ...cur, [p.id]: (e.currentTarget as HTMLInputElement).value }))}
+                              onKeyDown={(e) => e.key === 'Enter' && void quickLoginSaved(p)}
+                            />
+                          ) : null}
+                          {needsTotp ? (
+                            <input
+                              class="input saved-totp num"
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={6}
+                              autocomplete="off"
+                              placeholder="6-digit TOTP"
+                              aria-label={`6-digit TOTP for ${p.label}`}
+                              data-testid={`saved-totp-${p.id}`}
+                              value={rowTotp[p.id] ?? ''}
+                              onInput={(e) => setRowTotp((cur) => ({ ...cur, [p.id]: (e.currentTarget as HTMLInputElement).value }))}
+                              onKeyDown={(e) => e.key === 'Enter' && void quickLoginSaved(p)}
+                            />
+                          ) : null}
+                          <button type="button" class="btn primary sm" disabled={busy} data-testid={`saved-login-${p.id}`} onClick={() => void quickLoginSaved(p)}>
+                            Login
+                          </button>
+                        </div>
+                      ) : null}
+                      {rowErr[p.id] ? <span class="down" style="font-size:calc(12px * var(--ts, 1))">{rowErr[p.id]}</span> : null}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
 
             {personalOn ? (
               !catalog && !catalogErr ? (
@@ -596,8 +738,8 @@ export function ConnectDialog() {
                               <span class="down" style="font-size:calc(13px * var(--ts, 1))">This browser is not keeping data for this site (private window or storage blocked), so nothing can be remembered.</span>
                             ) : (
                               <span class="muted" style="font-size:calc(12px * var(--ts, 1))">
-                                Kept in this browser's own storage — never uploaded. Anyone who can use this browser profile could read it, so tick this only on your own phone or computer
-                                {vault.canEncrypt ? ', or lock it with a passphrase below' : ''}. Unticking removes anything already saved for {info.name}.
+                                Saves all account details locally in this browser (except any 6-digit TOTP code) — tomorrow you only enter the new 6-digit TOTP. Anyone using this browser profile could read it
+                                {vault.canEncrypt ? ', so lock with a passphrase below if shared' : ''}.
                               </span>
                             )}
                             {remember && vault.persistent && vault.canEncrypt ? (

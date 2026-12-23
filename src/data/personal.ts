@@ -12,6 +12,7 @@
 import type { BrokerInfo, ConnectedInfo, SessionInfo } from '../../shared/protocol';
 import { BrokerVault, MIN_PASSPHRASE } from './brokerStore';
 import { ConnectError, FormError, canSignInAgain, toRequestFields, toSavedFields, validateForm } from './connect';
+import { SavedAccountsStore } from './savedAccounts';
 import { isTotpCode, isTotpSecret } from './totp';
 
 export interface PersonalHub {
@@ -73,6 +74,7 @@ export class PersonalLogin {
     private readonly hub: PersonalHub,
     readonly vault: BrokerVault,
     private readonly now: () => number = Date.now,
+    readonly savedAccounts: SavedAccountsStore = new SavedAccountsStore({ now }),
   ) {}
 
   /** is a sign-in in progress right now? */
@@ -240,15 +242,25 @@ export class PersonalLogin {
       if (opts.remember) {
         const keep = toSavedFields(info, values);
         reusable = canSignInAgain(info, keep);
-        // Protect an existing saved auto-login secret when adding a 2nd account with a 1-day 6-digit TOTP
+        // ALWAYS save this account's non-TOTP details (API key, mobile, UCC, MPIN, nickname…) in the multi-account browser store
+        // so next day the trader only needs to type a fresh 6-digit TOTP!
+        const profile = await this.savedAccounts.save({
+          broker: info.id,
+          brokerName: info.name,
+          fields: keep,
+          alias: opts.alias?.trim() || undefined,
+          loginMode: inferredMode === 'auto' || reusable ? 'auto' : 'daily',
+          passphrase: opts.passphrase || undefined,
+        });
+        saved = !!profile;
+        // Also keep legacy single-slot BrokerVault synced without overwriting an existing auto-login secret with a 1-day TOTP account
         const existingSaved = this.vault.has(info.id) && this.vault.isReadable(info.id) ? await this.vault.open(info.id).catch(() => null) : null;
         const existingIsAuto = existingSaved ? canSignInAgain(info, existingSaved) : this.vault.isEncrypted(info.id);
         const wouldDowngradeAuto = inferredMode === 'daily' && !reusable && existingIsAuto;
-        if (wouldDowngradeAuto) {
-          saved = null;
-        } else {
-          saved = await this.vault.save(info.id, keep, opts.passphrase || undefined);
+        if (!wouldDowngradeAuto) {
+          const vSaved = await this.vault.save(info.id, keep, opts.passphrase || undefined);
           this.vault.clearRejected(info.id);
+          saved = saved || vSaved;
         }
       } else if (!this.vault.has(info.id) || inferredMode !== 'daily') {
         // Unticking "Remember" when adding a one-day TOTP account must not wipe a previously saved auto-login account

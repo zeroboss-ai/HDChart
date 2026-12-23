@@ -301,12 +301,22 @@ describe('signIn (the form)', () => {
     expect(hub.connects.length).toBe(n + 1);
   });
 
-  it('keeps an existing saved authenticator secret when adding another account with a 1-day 6-digit TOTP', async () => {
+  it('keeps an existing saved authenticator secret when adding another account with a 1-day 6-digit TOTP and stores the new account locally without the TOTP code', async () => {
     const { vault, p } = rig();
     await vault.save('kotak', KOTAK_SECRET);
     const r = await p.signIn(KOTAK, { ...KOTAK_CODE, ucc: 'XYZ99' }, { remember: true, alias: 'Account 2', loginMode: 'daily' });
-    expect(r.saved).toBeNull();
+    expect(r.saved).toBe(true);
+    expect(r.reusable).toBe(false);
+    // Legacy auto-login secret stays untouched
     expect(await vault.open('kotak')).toEqual(KOTAK_SECRET);
+    // New account details (except 6-digit TOTP) are saved locally so tomorrow only TOTP is needed
+    const saved = p.savedAccounts.list();
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ broker: 'kotak', label: 'Kotak Neo · Account 2', loginMode: 'daily' });
+    const fields = await p.savedAccounts.open(saved[0].id);
+    expect(fields).toMatchObject({ ucc: 'XYZ99', mobile: '9876543210', mpin: '1234' });
+    expect(fields?.totp).toBeUndefined();
+
     const r2 = await p.signIn(KOTAK, { ...KOTAK_CODE, ucc: 'XYZ88' }, { remember: false, alias: 'Account 3', loginMode: 'daily' });
     expect(r2.saved).toBeNull();
     expect(await vault.open('kotak')).toEqual(KOTAK_SECRET);
