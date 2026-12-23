@@ -20,6 +20,7 @@ import { TraderPage } from './trader/TraderPage';
 import { startSmartBack } from './smartBack';
 import { activeController, brokerEpoch, controllers, data, dialog, dismissToast, mobileDraw, openSearch, page, setPage, sideTab, toasts } from './store';
 import { clearLiveState, refreshTradeStatus, restoreSavedProxy, startPaperRuntime, syncConnectedAccounts } from './trade';
+import { useTabTitle } from './tabTitle';
 
 function Toasts() {
   const list = toasts.value;
@@ -66,6 +67,7 @@ export function App() {
   const dlg = dialog.value;
   const tab = sideTab.value;
   const pg = page.value;
+  useTabTitle();
 
   // theme (and the text size / contrast choice): set the attributes first, then let each chart re-read the CSS variables and its text size
   const disp = display.value;
