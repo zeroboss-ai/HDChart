@@ -35,8 +35,25 @@ describe('Angel One contracts', () => {
     expect(angelContract(row({ symbol: 'NIFTY30JAN25FUT', instrumenttype: 'FUTIDX' }))).toMatchObject({ kind: 'FUT', underlying: 'NIFTY', index: true });
     expect(angelContract(row({ symbol: 'TCS30JAN25FUT', name: 'TCS', instrumenttype: 'FUTSTK' }))).toMatchObject({ kind: 'FUT', index: false });
   });
+  it('reads MCX commodity futures and options (big and mini: GOLD, GOLDM, SILVER, SILVERM, CRUDEOIL, CRUDEOILM, NATURALGAS, NATGASMINI)', () => {
+    expect(angelContract(row({ token: '559954', symbol: 'GOLD31DEC26167000CE', name: 'GOLD', expiry: '31DEC2026', strike: '16700000.000000', lotsize: '1', instrumenttype: 'OPTFUT', exch_seg: 'MCX', tick_size: '50.000000' }))).toEqual({
+      exchange: 'MCX', underlying: 'GOLD', expiry: '2026-12-31', kind: 'CE', strike: 167000, token: '559954', tradingSymbol: 'GOLD31DEC26167000CE', lotSize: 1, tickSize: 0.5, index: false,
+    });
+    expect(angelContract(row({ token: '587336', symbol: 'GOLDM29DEC26146000CE', name: 'GOLDM', expiry: '29DEC2026', strike: '14600000.000000', lotsize: '100', instrumenttype: 'OPTFUT', exch_seg: 'MCX', tick_size: '50.000000' }))).toMatchObject({
+      exchange: 'MCX', underlying: 'GOLDM', expiry: '2026-12-29', kind: 'CE', strike: 146000, lotSize: 100, tickSize: 0.5, index: false,
+    });
+    expect(angelContract(row({ token: '564627', symbol: 'SILVERM28DEC26297000PE', name: 'SILVERM', expiry: '28DEC2026', strike: '29700000.000000', lotsize: '5', instrumenttype: 'OPTFUT', exch_seg: 'MCX', tick_size: '50.000000' }))).toMatchObject({
+      exchange: 'MCX', underlying: 'SILVERM', expiry: '2026-12-28', kind: 'PE', strike: 297000, lotSize: 5, tickSize: 0.5,
+    });
+    expect(angelContract(row({ token: '588970', symbol: 'CRUDEOILM15JAN278550CE', name: 'CRUDEOILM', expiry: '15JAN2027', strike: '855000.000000', lotsize: '10', instrumenttype: 'OPTFUT', exch_seg: 'MCX', tick_size: '5.000000' }))).toMatchObject({
+      exchange: 'MCX', underlying: 'CRUDEOILM', expiry: '2027-01-15', kind: 'CE', strike: 8550, lotSize: 10, tickSize: 0.05,
+    });
+    expect(angelContract(row({ token: '578249', symbol: 'NATURALGAS28DEC26FUT', name: 'NATURALGAS', expiry: '28DEC2026', strike: '0.000000', lotsize: '1250', instrumenttype: 'FUTCOM', exch_seg: 'MCX', tick_size: '10.000000' }))).toMatchObject({
+      exchange: 'MCX', underlying: 'NATURALGAS', expiry: '2026-12-28', kind: 'FUT', lotSize: 1250, tickSize: 0.1,
+    });
+  });
   it('drops what it cannot read', () => {
-    for (const o of [{ expiry: '' }, { expiry: 'soon' }, { lotsize: '0' }, { token: '' }, { symbol: 'WEIRD' }, { exch_seg: 'MCX' }, { instrumenttype: 'FUTCOM' }, { instrumenttype: 'AMXIDX' }]) expect(angelContract(row(o))).toBeNull();
+    for (const o of [{ expiry: '' }, { expiry: 'soon' }, { lotsize: '0' }, { token: '' }, { symbol: 'WEIRD' }, { exch_seg: 'CDS' }, { instrumenttype: 'AMXIDX' }]) expect(angelContract(row(o))).toBeNull();
   });
 });
 

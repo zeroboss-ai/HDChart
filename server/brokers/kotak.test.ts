@@ -40,6 +40,8 @@ interface FakeOpts {
   fo?: string;
   /** the bse_fo.csv text (default: the file is not there) */
   bfo?: string;
+  /** the mcx_fo.csv text (default: the file is not there) */
+  mcx?: string;
   feedFromConfig?: string;
   baseUrl?: string;
 }
@@ -61,6 +63,7 @@ function fakeKotak(o: FakeOpts = {}): { fetchImpl: typeof fetch; seen: Seen[]; c
     if (path.endsWith('/nse_cm.csv')) return new Response(NSE_CSV);
     if (path.endsWith('/nse_fo.csv')) return o.fo !== undefined ? new Response(o.fo) : new Response('nope', { status: 404 });
     if (path.endsWith('/bse_fo.csv')) return o.bfo !== undefined ? new Response(o.bfo) : new Response('nope', { status: 404 });
+    if (path.endsWith('/mcx_fo.csv')) return o.mcx !== undefined ? new Response(o.mcx) : new Response('nope', { status: 404 });
     if (path.endsWith('/bse_cm.csv')) return o.noBse ? new Response('nope', { status: 500 }) : new Response(BSE_CSV);
     if (h.authorization !== KEY) return json(401, { message: 'Invalid consumer key' });
     if (path.endsWith('/login/1.0/tradeApiLogin')) {
@@ -75,7 +78,7 @@ function fakeKotak(o: FakeOpts = {}): { fetchImpl: typeof fetch; seen: Seen[]; c
       return json(200, { data: { token: 'EDITTOKEN-1', sid: 'EDITSID-1', ucc: 'ABC12', dataCenter: 'e21', baseUrl: o.baseUrl ?? 'https://e21.kotaksecurities.com', greetingName: 'Test' } });
     }
     if (path.endsWith('/masterscrip/file-paths')) {
-      return json(200, { data: { filesPaths: ['https://cdn.kotaksecurities.com/scrip/2026-11-26/nse_cm.csv', 'https://cdn.kotaksecurities.com/scrip/2026-11-26/bse_cm.csv', 'https://cdn.kotaksecurities.com/scrip/2026-11-26/nse_fo.csv', 'https://cdn.kotaksecurities.com/scrip/2026-11-26/bse_fo.csv'] } });
+      return json(200, { data: { filesPaths: ['https://cdn.kotaksecurities.com/scrip/2026-11-26/nse_cm.csv', 'https://cdn.kotaksecurities.com/scrip/2026-11-26/bse_cm.csv', 'https://cdn.kotaksecurities.com/scrip/2026-11-26/nse_fo.csv', 'https://cdn.kotaksecurities.com/scrip/2026-11-26/bse_fo.csv', 'https://cdn.kotaksecurities.com/scrip/2026-11-26/mcx_fo.csv'] } });
     }
     if (path.includes('/quotes/neosymbol/')) return json(200, quote.current);
     if (path.endsWith('/historical/details')) return json(200, candles.current);
@@ -592,6 +595,25 @@ describe('Kotak futures and options', () => {
     f.quote.current = { data: [{ ltp: '412.25' }] };
     expect(await link.ltp(rec)).toBe(412.25);
     expect(f.seen.some((c) => c.url.includes('/quotes/neosymbol/bse_fo|88001/all'))).toBe(true);
+    link.close();
+  });
+
+  it('loads Kotak mcx_fo (GOLD / CRUDEOILM) options as MCX with exchangeType 5 and uses mcx_fo for quotes', async () => {
+    const MCX = [
+      'pSymbol,pSymbolName,pTrdSymbol,pOptionType,pInstType,lLotSize,lExpiryDate,dStrikePrice,dTickSize',
+      '99001,CRUDEOILM,CRUDEOILM15JAN278550CE,CE,OPTFUT,10,2027-01-15,855000,5',
+      '99002,CRUDEOILM,CRUDEOILM19JAN27FUT,XX,FUTCOM,10,2027-01-19,0,100',
+    ].join('\n');
+    const f = fakeKotak({ fo: FO, mcx: MCX });
+    const link = await kotakBroker.connect(FIELDS, ctxFor(f.fetchImpl));
+    const rec = link.master.resolve('MCX:CRUDEOILM15JAN278550CE')!;
+    expect(rec).toBeTruthy();
+    expect(rec.exchange).toBe('MCX');
+    expect(rec.exchangeType).toBe(5);
+    expect(rec.lotSize).toBe(10);
+    f.quote.current = { data: [{ ltp: '245.50' }] };
+    expect(await link.ltp(rec)).toBe(245.5);
+    expect(f.seen.some((c) => c.url.includes('/quotes/neosymbol/mcx_fo|99001/all'))).toBe(true);
     link.close();
   });
 });

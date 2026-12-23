@@ -61,5 +61,5 @@ export function noOrderId(what: string): BrokerError {
 
 export const productWord = (p: OrderRequest['product'], map: { DELIVERY: string; INTRADAY: string }): string => map[p];
 
-/** an option contract (index or share option) on NSE F&O — the only derivative that can be ordered; futures cannot */
-export const isOption = (rec: { kind: string; exchange: string }): boolean => rec.kind === 'option' && (rec.exchange === 'NFO' || rec.exchange === 'BFO');
+/** an option contract (index, share, or MCX commodity option) — the only derivative that can be ordered; futures cannot */
+export const isOption = (rec: { kind: string; exchange: string }): boolean => rec.kind === 'option' && (rec.exchange === 'NFO' || rec.exchange === 'BFO' || rec.exchange === 'MCX');

@@ -11,7 +11,7 @@ import path from 'node:path';
 import type { HubSymbol } from '../../shared/protocol';
 import { EXCH_SEG_TO_TYPE } from './frames';
 import { safeText, type Logger, silentLogger } from '../util/log';
-import { BFO_EXCHANGE_TYPE, DerivativeBook, NFO_EXCHANGE_TYPE, mergeSearch, parseExpiryText, strikeText, type RawContract } from '../brokers/derivatives';
+import { BFO_EXCHANGE_TYPE, DerivativeBook, MCX_EXCHANGE_TYPE, NFO_EXCHANGE_TYPE, mergeSearch, parseExpiryText, strikeText, type RawContract } from '../brokers/derivatives';
 import { fnoSource, searchRecords, toHubSymbol } from '../brokers/symbols';
 import type { FnoSource } from '../brokers/types';
 
@@ -124,9 +124,9 @@ export { toHubSymbol };
 const SYMBOL_OPT_RE = /^(.+?)(\d{2}[A-Z]{3}\d{2})(\d+(?:\.\d+)?)(CE|PE)$/;
 
 /**
- * One NFO / BFO row of the scrip master as a futures / options contract, or null.
- * NFO uses "NIFTY30JAN2524000CE" (DDMMMYY); BFO uses "SENSEX27MAR80000PE" / "SENSEX26DEC72700PE" (YYMMM), so for BFO (or when
- * DDMMMYY does not match) the strike is read from `r.strike / 100` and cross-checked against the symbol suffix.
+ * One NFO / BFO / MCX row of the scrip master as a futures / options contract, or null.
+ * NFO & MCX use "NIFTY30JAN2524000CE" / "CRUDEOILM15JAN278550CE" (DDMMMYY); BFO uses "SENSEX27MAR80000PE" / "SENSEX26DEC72700PE" (YYMMM),
+ * so when DDMMMYY does not match, the strike is read from `r.strike / 100` and cross-checked against the symbol suffix.
  */
 export function angelContract(r: RawScrip): RawContract | null {
   const token = typeof r.token === 'string' ? r.token.trim() : '';
@@ -134,19 +134,19 @@ export function angelContract(r: RawScrip): RawContract | null {
   const name = typeof r.name === 'string' ? r.name.trim() : '';
   const itype = typeof r.instrumenttype === 'string' ? r.instrumenttype.trim().toUpperCase() : '';
   const seg = typeof r.exch_seg === 'string' ? r.exch_seg.trim().toUpperCase() : '';
-  if (!TOKEN_RE.test(token) || !symbol || (seg !== 'NFO' && seg !== 'BFO')) return null;
-  const isFut = itype === 'FUTIDX' || itype === 'FUTSTK';
-  const isOpt = itype === 'OPTIDX' || itype === 'OPTSTK';
+  if (!TOKEN_RE.test(token) || !symbol || (seg !== 'NFO' && seg !== 'BFO' && seg !== 'MCX')) return null;
+  const isFut = itype === 'FUTIDX' || itype === 'FUTSTK' || itype === 'FUTCOM';
+  const isOpt = itype === 'OPTIDX' || itype === 'OPTSTK' || itype === 'OPTFUT';
   if (!isFut && !isOpt) return null;
   const expiry = parseExpiryText(typeof r.expiry === 'string' ? r.expiry : '');
   const lot = Number(r.lotsize);
   if (!expiry || !(lot > 0)) return null;
   const tickRaw = Number(r.tick_size);
   const tickSize = Number.isFinite(tickRaw) && tickRaw > 0 ? tickRaw / 100 : DEFAULT_TICK;
-  const exchange = seg as 'NFO' | 'BFO';
+  const exchange = seg as 'NFO' | 'BFO' | 'MCX';
   const base = { expiry, token, tradingSymbol: symbol, lotSize: Math.round(lot), tickSize, index: itype.endsWith('IDX'), exchange };
   if (isFut) return { ...base, underlying: name || symbol.replace(/\d{2}[A-Z0-9]+FUT$/, ''), kind: 'FUT' };
-  if (seg === 'NFO') {
+  if (seg === 'NFO' || seg === 'MCX') {
     const m = SYMBOL_OPT_RE.exec(symbol);
     if (m) {
       const strike = Number(m[3]);
@@ -178,7 +178,7 @@ export interface InstrumentMasterOptions {
 }
 
 interface CacheFile {
-  v: 4;
+  v: 5;
   /** the master URL the rows came from — a cache written by another source (e.g. the mock broker) is never reused */
   src?: string;
   fetchedAt: number;
@@ -221,8 +221,8 @@ export class InstrumentMaster {
     const list: InstrumentRecord[] = [];
     const book = new DerivativeBook(this.opts.now);
     for (const raw of rows) {
-      if (raw.exch_seg === 'NFO' || raw.exch_seg === 'BFO') {
-        // futures and options live in the contract store, not in the flat list
+      if (raw.exch_seg === 'NFO' || raw.exch_seg === 'BFO' || raw.exch_seg === 'MCX') {
+        // futures, options, and MCX commodities live in the contract store, not in the flat list
         const c = angelContract(raw);
         if (c) book.add(c);
         continue;
@@ -291,11 +291,11 @@ export class InstrumentMaster {
       if (!Array.isArray(raw)) throw new Error('master is not a JSON array');
       // filter first so the (large) raw array can be collected, and cache only the in-scope rows
       const kept: RawScrip[] = [];
-      for (const r of raw as RawScrip[]) if (r && typeof r === 'object' && (r.exch_seg === 'NFO' || r.exch_seg === 'BFO' ? angelContract(r) : classifyRow(r))) kept.push(slim(r));
+      for (const r of raw as RawScrip[]) if (r && typeof r === 'object' && (r.exch_seg === 'NFO' || r.exch_seg === 'BFO' || r.exch_seg === 'MCX' ? angelContract(r) : classifyRow(r))) kept.push(slim(r));
       this.setRows(kept, 'download');
       this.lastError = undefined;
       this.log.info('instrument master downloaded', { rows: this.size });
-      this.writeCache({ v: 4, src: this.opts.url, fetchedAt: Date.now(), rows: kept });
+      this.writeCache({ v: 5, src: this.opts.url, fetchedAt: Date.now(), rows: kept });
       return true;
     } catch (e) {
       this.lastError = safeText(e);
@@ -309,7 +309,7 @@ export class InstrumentMaster {
       const p = this.cachePath();
       if (!existsSync(p)) return null;
       const j = JSON.parse(readFileSync(p, 'utf8')) as CacheFile;
-      return j && j.v === 4 && j.src === this.opts.url && Array.isArray(j.rows) ? j : null;
+      return j && j.v === 5 && j.src === this.opts.url && Array.isArray(j.rows) ? j : null;
     } catch {
       return null;
     }
@@ -335,7 +335,7 @@ export class InstrumentMaster {
   }
 
   resolve(id: string): InstrumentRecord | undefined {
-    if (id.startsWith('NFO:') || id.startsWith('BFO:')) return this.book.resolve(id);
+    if (id.startsWith('NFO:') || id.startsWith('BFO:') || id.startsWith('MCX:')) return this.book.resolve(id);
     return this.byId.get(id);
   }
 
@@ -351,7 +351,7 @@ export class InstrumentMaster {
 
   /** futures / options that were opened earlier, by stream key (the share list is looked up by id, not by token) */
   byToken(exchangeType: number, token: string): InstrumentRecord | undefined {
-    return exchangeType === NFO_EXCHANGE_TYPE || exchangeType === BFO_EXCHANGE_TYPE ? this.book.bySeen(exchangeType, token) : undefined;
+    return exchangeType === NFO_EXCHANGE_TYPE || exchangeType === BFO_EXCHANGE_TYPE || exchangeType === MCX_EXCHANGE_TYPE ? this.book.bySeen(exchangeType, token) : undefined;
   }
 
   /** a broker's raw trading symbol (e.g. "NIFTY30DEC2524000CE" or "RELIANCE-EQ") → canonical record */

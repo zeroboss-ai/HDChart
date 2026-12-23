@@ -52,7 +52,7 @@ export function checkOrder(rec: InstrumentRecord, req: OrderRequest, ltp: number
           : 'Option orders are switched off on this server (TRADE_ALLOW_FNO=0).'
         : rec.kind === 'future'
           ? 'Futures orders are not available — you can chart them. Options and NSE / BSE shares can be traded here.'
-          : 'Only NSE / BSE shares and NSE / BSE options can be traded here. Indices are not supported.',
+          : 'Only NSE / BSE shares and NSE / BSE / MCX options can be traded here. Indices are not supported.',
   });
   if (option) {
     const lots = req.qty / lot;

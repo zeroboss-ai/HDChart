@@ -3,7 +3,7 @@
 
 import type { HubSymbol } from '../../shared/protocol';
 import type { InstrumentRecord } from '../angel/instruments';
-import { DerivativeBook, BFO_EXCHANGE_TYPE, NFO_EXCHANGE_TYPE, mergeSearch, spotFinder } from './derivatives';
+import { DerivativeBook, BFO_EXCHANGE_TYPE, MCX_EXCHANGE_TYPE, NFO_EXCHANGE_TYPE, mergeSearch, spotFinder } from './derivatives';
 import { canonicalIndexTicker, toHubSymbol } from './names';
 import type { FnoSource } from './types';
 
@@ -110,7 +110,7 @@ export class ListMaster {
   }
 
   resolve(id: string): InstrumentRecord | undefined {
-    if (id.startsWith('NFO:') || id.startsWith('BFO:')) return this.book?.resolve(id);
+    if (id.startsWith('NFO:') || id.startsWith('BFO:') || id.startsWith('MCX:')) return this.book?.resolve(id);
     return this.byId.get(id);
   }
 
@@ -126,7 +126,7 @@ export class ListMaster {
 
   /** a stream key (exchangeType, token) → the symbol it belongs to */
   byToken(exchangeType: number, token: string): InstrumentRecord | undefined {
-    if (exchangeType === NFO_EXCHANGE_TYPE || exchangeType === BFO_EXCHANGE_TYPE) return this.book?.bySeen(exchangeType, token);
+    if (exchangeType === NFO_EXCHANGE_TYPE || exchangeType === BFO_EXCHANGE_TYPE || exchangeType === MCX_EXCHANGE_TYPE) return this.book?.bySeen(exchangeType, token);
     return recordByToken(this).get(`${exchangeType}|${token}`);
   }
 

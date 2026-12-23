@@ -14,10 +14,11 @@ import type { ChainLeg, ChainRow, ContractInfo, FnoChain, FnoUnderlying, HubSymb
 import type { InstrumentRecord } from '../angel/instruments';
 import { canonicalIndexTicker, toHubSymbol } from './names';
 
-/** canonical segment codes of NSE & BSE futures & options (the same numbers Angel's stream uses) */
+/** canonical segment codes of NSE, BSE & MCX futures & options (the same numbers Angel's stream uses) */
 export const NFO_EXCHANGE_TYPE = 2;
 export const BFO_EXCHANGE_TYPE = 4;
-export type DerivExchange = 'NFO' | 'BFO';
+export const MCX_EXCHANGE_TYPE = 5;
+export type DerivExchange = 'NFO' | 'BFO' | 'MCX';
 
 export const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'] as const;
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -45,9 +46,10 @@ export interface RawContract {
   exchange?: DerivExchange;
 }
 
-/** The names that are indices on NSE / BSE F&O. Anything else is a share. */
+/** The names that are indices on NSE / BSE F&O. Anything else is a share or commodity. */
 export const INDEX_UNDERLYINGS: ReadonlySet<string> = new Set(['NIFTY', 'BANKNIFTY', 'SENSEX', 'FINNIFTY', 'MIDCPNIFTY', 'BANKEX', 'NIFTYNXT50']);
 const INDEX_ORDER = ['NIFTY', 'BANKNIFTY', 'SENSEX', 'FINNIFTY', 'MIDCPNIFTY', 'BANKEX', 'NIFTYNXT50'];
+const COMMODITY_ORDER = ['GOLD', 'GOLDM', 'SILVER', 'SILVERM', 'CRUDEOIL', 'CRUDEOILM', 'NATURALGAS', 'NATGASMINI', 'COPPER', 'ZINC', 'LEAD', 'ALUMINIUM', 'SILVERMIC', 'GOLDGUINEA', 'GOLDPETAL'];
 
 /** "Nifty Bank" → BANKNIFTY, "M&M" → M&M */
 export const cleanUnderlying = (name: string): string => canonicalIndexTicker(name);
@@ -104,14 +106,14 @@ export const expiryLabel = (iso: string): string => `${Number(iso.slice(8, 10))}
 /** 24000 → "24000", 152.5 → "152.5" */
 export const strikeText = (n: number): string => (Number.isInteger(n) ? String(n) : String(Number(n.toFixed(2))));
 
-/** the part of the symbol id after "NFO:" / "BFO:" */
+/** the part of the symbol id after "NFO:" / "BFO:" / "MCX:" */
 export function contractTicker(c: { underlying: string; expiry: string; kind: 'FUT' | Right; strike?: number }): string {
   return `${c.underlying}${expiryCode(c.expiry)}${c.kind === 'FUT' ? 'FUT' : `${strikeText(c.strike ?? 0)}${c.kind}`}`;
 }
 
 export const contractId = (c: { underlying: string; expiry: string; kind: 'FUT' | Right; strike?: number; exchange?: DerivExchange }): string => `${c.exchange ?? 'NFO'}:${contractTicker(c)}`;
 
-const ID_RE = new RegExp(`^(NFO|BFO):(.+?)(\\d{2})(${MONTHS.join('|')})(\\d{2})(?:FUT|(\\d+(?:\\.\\d+)?)(CE|PE))$`);
+const ID_RE = new RegExp(`^(NFO|BFO|MCX):(.+?)(\\d{2})(${MONTHS.join('|')})(\\d{2})(?:FUT|(\\d+(?:\\.\\d+)?)(CE|PE))$`);
 
 export interface ParsedContract {
   exchange: DerivExchange;
@@ -266,7 +268,7 @@ export class DerivativeBook {
       tickSize: leg.tick,
       lotSize: leg.lot,
       deriv,
-      exchangeType: p.exchange === 'BFO' ? BFO_EXCHANGE_TYPE : NFO_EXCHANGE_TYPE,
+      exchangeType: p.exchange === 'BFO' ? BFO_EXCHANGE_TYPE : p.exchange === 'MCX' ? MCX_EXCHANGE_TYPE : NFO_EXCHANGE_TYPE,
       tradingSymbol: leg.ts,
       tk: ticker.toUpperCase(),
       nm: name.toUpperCase(),
@@ -314,7 +316,7 @@ export class DerivativeBook {
         return this.remember(this.record(entry.p, hit.leg, hit.index));
       }
     }
-    return this.resolve(`NFO:${key}`) ?? this.resolve(`BFO:${key}`);
+    return this.resolve(`NFO:${key}`) ?? this.resolve(`BFO:${key}`) ?? this.resolve(`MCX:${key}`);
   }
 
   /** a contract that was opened earlier, found by its stream key (how a tick is traced back to its symbol) */
@@ -324,12 +326,12 @@ export class DerivativeBook {
 
   // ---- browsing
 
-  /** the underlyings that have contracts, indices first (in market order) then shares A–Z; `q` filters by name */
+  /** the underlyings that have contracts, indices first, then MCX commodities (big & mini), then shares A–Z; `q` filters by name */
   underlyings(q: string, limit: number, spotOf?: (name: string) => string | undefined): FnoUnderlying[] {
     const query = q.trim().toUpperCase();
     const lim = Math.min(300, Math.max(1, Math.floor(limit) || 50));
     const t = this.today();
-    const rows: Array<{ u: FnoUnderlying; rank: number }> = [];
+    const rows: Array<{ u: FnoUnderlying; group: number; sub: number; rank: number }> = [];
     for (const [name, u] of this.under) {
       if (query && !name.includes(query)) continue;
       const live = [...u.expiries.keys()].filter((d) => d >= t).sort();
@@ -338,15 +340,16 @@ export class DerivativeBook {
       let lot: number | undefined = first?.fut?.lot;
       if (lot === undefined) for (const s of first?.strikes.values() ?? []) lot = (s.ce ?? s.pe)?.lot ?? lot;
       const spot = spotOf?.(name);
+      const isComm = u.exchange === 'MCX';
       const row: FnoUnderlying = { name, kind: u.index ? 'index' : 'stock', expiries: live.length, ...(spot ? { spot } : {}), ...(lot !== undefined ? { lotSize: lot } : {}) };
       const rank = name === query ? 0 : name.startsWith(query) ? 1 : 2;
-      rows.push({ u: row, rank });
+      const group = u.index ? 0 : isComm ? 1 : 2;
+      const idxPos = INDEX_ORDER.indexOf(name);
+      const comPos = COMMODITY_ORDER.indexOf(name);
+      const sub = u.index ? (idxPos < 0 ? 99 : idxPos) : isComm ? (comPos < 0 ? 99 : comPos) : 0;
+      rows.push({ u: row, group, sub, rank });
     }
-    const idxPos = (n: string): number => {
-      const i = INDEX_ORDER.indexOf(n);
-      return i < 0 ? 99 : i;
-    };
-    rows.sort((a, b) => a.rank - b.rank || (a.u.kind === b.u.kind ? 0 : a.u.kind === 'index' ? -1 : 1) || idxPos(a.u.name) - idxPos(b.u.name) || (a.u.name < b.u.name ? -1 : a.u.name > b.u.name ? 1 : 0));
+    rows.sort((a, b) => a.rank - b.rank || a.group - b.group || a.sub - b.sub || (a.u.name < b.u.name ? -1 : a.u.name > b.u.name ? 1 : 0));
     return rows.slice(0, lim).map((r) => r.u);
   }
 
@@ -359,12 +362,20 @@ export class DerivativeBook {
     const ex = expiry ?? expiries[0];
     if (!ex || !expiries.includes(ex)) return undefined;
     const e = u.expiries.get(ex) as ExpiryEntry;
-    const leg = (kind: 'FUT' | Right, strike: number | undefined, l: Leg): ChainLeg => ({ id: contractId({ underlying: name, expiry: ex, kind, strike, exchange: u.exchange }), lot: l.lot, tick: l.tick });
+    const leg = (kind: 'FUT' | Right, strike: number | undefined, l: Leg, exp = ex): ChainLeg => ({ id: contractId({ underlying: name, expiry: exp, kind, strike, exchange: u.exchange }), lot: l.lot, tick: l.tick });
+    let fut: ChainLeg | undefined = e.fut ? leg('FUT', undefined, e.fut) : undefined;
+    // MCX commodities have no cash spot; options expire a few days before their underlying future, so attach the nearest live future for ATM centering
+    if (!fut && u.exchange === 'MCX') {
+      const futExps = expiries.filter((d) => !!u.expiries.get(d)?.fut);
+      const best = futExps.find((d) => d >= ex) ?? futExps[0];
+      const fLeg = best ? u.expiries.get(best)?.fut : undefined;
+      if (best && fLeg) fut = leg('FUT', undefined, fLeg, best);
+    }
     const rows: ChainRow[] = [...e.strikes.entries()]
       .sort((a, b) => a[0] - b[0])
       .map(([strike, s]) => ({ strike, ...(s.ce ? { ce: leg('CE', strike, s.ce) } : {}), ...(s.pe ? { pe: leg('PE', strike, s.pe) } : {}) }));
     const spot = spotOf?.(name);
-    return { underlying: name, kind: u.index ? 'index' : 'stock', ...(spot ? { spot } : {}), expiry: ex, expiries, ...(e.fut ? { fut: leg('FUT', undefined, e.fut) } : {}), rows };
+    return { underlying: name, kind: u.index ? 'index' : 'stock', ...(spot ? { spot } : {}), expiry: ex, expiries, ...(fut ? { fut } : {}), rows };
   }
 
   // ---- search
@@ -376,11 +387,11 @@ export class DerivativeBook {
    */
   search(q: string, limit = 20): HubSymbol[] {
     let query = q.trim().toUpperCase();
-    if (query.startsWith('NFO:') || query.startsWith('BFO:')) query = query.slice(4).trim();
+    if (query.startsWith('NFO:') || query.startsWith('BFO:') || query.startsWith('MCX:')) query = query.slice(4).trim();
     if (!query || query.length > 64) return [];
     const lim = Math.min(50, Math.max(1, Math.floor(limit) || 20));
 
-    const direct = this.resolve(`NFO:${query.replace(/\s+/g, '')}`) ?? this.resolve(`BFO:${query.replace(/\s+/g, '')}`);
+    const direct = this.resolve(`NFO:${query.replace(/\s+/g, '')}`) ?? this.resolve(`BFO:${query.replace(/\s+/g, '')}`) ?? this.resolve(`MCX:${query.replace(/\s+/g, '')}`);
     if (direct) return [toHubSymbol(direct)];
 
     let right: Right | undefined;
@@ -451,7 +462,7 @@ export class DerivativeBook {
  */
 export function mergeSearch(cash: HubSymbol[], deriv: HubSymbol[], q: string, limit: number): HubSymbol[] {
   if (deriv.length === 0) return cash;
-  const contractLike = /\s|\d|\b(CE|PE|FUT)\b/i.test(q.trim().replace(/^(NFO|BFO):/i, '')) || /^(NFO|BFO):/i.test(q.trim());
+  const contractLike = /\s|\d|\b(CE|PE|FUT)\b/i.test(q.trim().replace(/^(NFO|BFO|MCX):/i, '')) || /^(NFO|BFO|MCX):/i.test(q.trim());
   if (contractLike) return [...deriv, ...cash].slice(0, limit);
   const keep = Math.min(deriv.length, 3);
   return [...cash.slice(0, limit - keep), ...deriv.slice(0, keep)];

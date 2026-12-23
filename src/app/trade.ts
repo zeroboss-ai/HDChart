@@ -178,7 +178,7 @@ export function setLastPrice(sym: string, price: number): void {
 export function canTrade(sym: SymbolInfo | null | undefined, mode: TradeMode): boolean {
   if (!sym) return false;
   if (sym.kind === 'future' || sym.kind === 'index' || sym.kind === 'sim') return false;
-  if (sym.kind === 'option') return mode === 'paper' || sym.exchange === 'NFO' || sym.exchange === 'BFO';
+  if (sym.kind === 'option') return mode === 'paper' || sym.exchange === 'NFO' || sym.exchange === 'BFO' || sym.exchange === 'MCX';
   return mode === 'paper' || (sym.kind === 'stock' && (sym.exchange === 'NSE' || sym.exchange === 'BSE'));
 }
 

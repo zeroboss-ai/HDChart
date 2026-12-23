@@ -86,7 +86,7 @@ export function Underlyings({ onPick }: { onPick: (name: string) => void }) {
         <input
           ref={inputRef}
           value={q}
-          placeholder="Search NIFTY, BANKNIFTY, RELIANCE…"
+          placeholder="Search NIFTY, BANKNIFTY, GOLD, CRUDEOIL, NATURALGAS…"
           aria-label="Search underlyings"
           spellcheck={false}
           autocomplete="off"

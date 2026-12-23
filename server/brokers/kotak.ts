@@ -191,7 +191,7 @@ export function kotakExpiry(cell: string, nowMs: number): string | undefined {
  * get wrong, an option's strike must AGREE with the end of its trading symbol ("…24000CE") under one of the two scalings, or the row is
  * skipped and counted — HD Chart would rather show a smaller chain than label a contract with the wrong strike.
  */
-export function parseKotakFoCsv(text: string, book: DerivativeBook, nowMs: number, exchange: 'NFO' | 'BFO' = 'NFO'): void {
+export function parseKotakFoCsv(text: string, book: DerivativeBook, nowMs: number, exchange: 'NFO' | 'BFO' | 'MCX' = 'NFO'): void {
   eachCsvRow(text, (r, c) => {
     const get = (name: string): string => (c(name) >= 0 ? (r[c(name)] ?? '').trim() : '');
     const token = get('pSymbol');
@@ -237,9 +237,11 @@ async function loadMaster(ctx: ConnectContext, base: string, consumerKey: string
   const book = new DerivativeBook(ctx.now);
   const loadFo = async (): Promise<void> => parseKotakFoCsv(await fileOf('nse_fo'), book, ctx.now(), 'NFO');
   const loadBfo = async (): Promise<void> => parseKotakFoCsv(await fileOf('bse_fo'), book, ctx.now(), 'BFO');
-  const [nse, bse, fo, bfo] = await Promise.allSettled([load('nse_cm'), load('bse_cm'), loadFo(), loadBfo()]);
+  const loadMcx = async (): Promise<void> => parseKotakFoCsv(await fileOf('mcx_fo'), book, ctx.now(), 'MCX');
+  const [nse, bse, fo, bfo, mcx] = await Promise.allSettled([load('nse_cm'), load('bse_cm'), loadFo(), loadBfo(), loadMcx()]);
   if (fo.status === 'rejected') ctx.log.warn('Kotak NSE futures & options file unavailable — charts for shares and indices still work', { err: safeText(fo.reason, 100) });
   if (bfo.status === 'rejected') ctx.log.warn('Kotak BSE futures & options (SENSEX/BANKEX) file unavailable', { err: safeText(bfo.reason, 100) });
+  if (mcx.status === 'rejected') ctx.log.warn('Kotak MCX commodity file (GOLD/SILVER/CRUDEOIL/NATURALGAS) unavailable', { err: safeText(mcx.reason, 100) });
   if (nse.status === 'rejected') throw nse.reason instanceof BrokerError ? nse.reason : new BrokerError('Could not load Kotak\'s instrument list.', 'server');
   if (bse.status === 'rejected') ctx.log.warn('Kotak BSE instrument file unavailable — continuing with NSE only', { err: safeText(bse.reason, 100) });
   const list = [...kotakIndexRecords(), ...nse.value, ...(bse.status === 'fulfilled' ? bse.value : [])];
@@ -340,7 +342,7 @@ class KotakCandles implements CandleBackend {
     const iv = IVAL[base];
     if (!iv) throw new BrokerError(`unsupported interval ${base}`, 'bad_request');
     const seg = SEG_NAME[rec.exchangeType];
-    if (!seg) throw new BrokerError('Kotak candles are available for NSE / BSE shares and NSE futures and options only.', 'bad_request');
+    if (!seg) throw new BrokerError('Kotak candles are available for NSE / BSE shares and NSE / BSE / MCX futures and options only.', 'bad_request');
     const q = new URLSearchParams({ neosymbol: `${seg}|${rec.token}`, interval: iv.code, fromdate: ymd(from), todate: ymd(to) });
     const j = await callJson(this.ctx.fetchImpl, `${this.base()}/market-data/1.0/historical/details?${q.toString()}`, {
       headers: { Authorization: this.consumerKey },
@@ -465,11 +467,12 @@ export function kotakOiSource(
       const out = new Map<string, OiLeg>();
       const wanted = new Map<string, string>();
       const keys: string[] = [];
-      let segOpt: 'nse_fo' | 'bse_fo' = 'nse_fo';
+      let segOpt: 'nse_fo' | 'bse_fo' | 'mcx_fo' = 'nse_fo';
       for (const r of req.recs) {
         const seg = SEG_NAME[r.exchangeType];
         if (!seg) continue;
         if (seg === 'bse_fo') segOpt = 'bse_fo';
+        else if (seg === 'mcx_fo') segOpt = 'mcx_fo';
         keys.push(`${seg}|${r.token}`);
         wanted.set(r.token, r.id);
       }
@@ -668,7 +671,7 @@ export const kotakBroker: BrokerDef = {
       feedNote: KOTAK_INFO.feedNote,
       async ltp(rec) {
         const seg = SEG_NAME[rec.exchangeType];
-        if (!seg) throw new BrokerError('Kotak quotes are available for NSE / BSE shares and NSE futures and options only.', 'bad_request');
+        if (!seg) throw new BrokerError('Kotak quotes are available for NSE / BSE shares and NSE / BSE / MCX futures and options only.', 'bad_request');
         await quoteBucket.take();
         const sym = encodeURIComponent(`${seg}|${rec.token}`).replace(/%7C/gi, '|');
         const j = await callJson(ctx.fetchImpl, `${base}/script-details/1.0/quotes/neosymbol/${sym}/all`, { headers: { Authorization: consumerKey }, timeoutMs, what: 'Kotak price' });

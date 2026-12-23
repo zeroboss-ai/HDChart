@@ -35,7 +35,7 @@ export function kotakTrade(o: KotakTradeOptions): TradeBackend {
     jData: {
       am: 'NO', // not an after-market order
       dq: '0',
-      es: isOption(rec) ? (rec.exchange === 'BFO' ? 'bse_fo' : 'nse_fo') : rec.exchange === 'BSE' ? 'bse_cm' : 'nse_cm',
+      es: isOption(rec) ? (rec.exchange === 'BFO' ? 'bse_fo' : rec.exchange === 'MCX' ? 'mcx_fo' : 'nse_fo') : rec.exchange === 'BSE' ? 'bse_cm' : 'nse_cm',
       mp: '0',
       pc: isOption(rec) ? (req.product === 'DELIVERY' ? 'NRML' : 'MIS') : req.product === 'DELIVERY' ? 'CNC' : 'MIS',
       pf: 'N',

@@ -61,7 +61,7 @@ const sessionOfExchange = (e: HubSymbol['exchange']): MarketSession => (isMarket
 
 /** a futures / options contract's own facts (lot, what it is on, expiry, strike, side) as the symbol's `meta` — empty for everything else */
 function contractMeta(h: HubSymbol): Record<string, string | number> {
-  if (h.exchange !== 'NFO' && h.exchange !== 'BFO') return {};
+  if (h.exchange !== 'NFO' && h.exchange !== 'BFO' && h.exchange !== 'MCX') return {};
   const m: Record<string, string | number> = {};
   if (h.lotSize) m.lot = h.lotSize;
   if (h.deriv) {

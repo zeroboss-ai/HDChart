@@ -81,6 +81,23 @@ describe('contract ids', () => {
     expect(parseContractId('BFO:SENSEX31DEC2672700CE')).toEqual({ exchange: 'BFO', underlying: 'SENSEX', expiry: '2026-12-31', kind: 'CE', strike: 72700 });
     expect(parseContractId('BFO:BANKEX31DEC26FUT')).toEqual({ exchange: 'BFO', underlying: 'BANKEX', expiry: '2026-12-31', kind: 'FUT' });
   });
+  it('supports MCX commodity ids, ordering after indices, and attaches nearest live future when option expiry differs', () => {
+    expect(contractId({ exchange: 'MCX', underlying: 'CRUDEOILM', expiry: '2027-01-15', kind: 'CE', strike: 8550 })).toBe('MCX:CRUDEOILM15JAN278550CE');
+    expect(parseContractId('MCX:CRUDEOILM15JAN278550CE')).toEqual({ exchange: 'MCX', underlying: 'CRUDEOILM', expiry: '2027-01-15', kind: 'CE', strike: 8550 });
+    const b = new DerivativeBook(() => Date.parse('2026-12-23T05:00:00Z'));
+    b.add({ underlying: 'RELIANCE', expiry: '2026-12-29', kind: 'FUT', token: '1', tradingSymbol: 'RELIANCE26DECFUT', lotSize: 250, tickSize: 0.05 });
+    b.add({ underlying: 'NIFTY', expiry: '2026-12-29', kind: 'FUT', token: '2', tradingSymbol: 'NIFTY26DECFUT', lotSize: 65, tickSize: 0.05, index: true });
+    b.add({ underlying: 'CRUDEOILM', expiry: '2027-01-15', kind: 'CE', strike: 8550, token: '3', tradingSymbol: 'CRUDEOILM15JAN278550CE', lotSize: 10, tickSize: 0.05, exchange: 'MCX' });
+    b.add({ underlying: 'CRUDEOILM', expiry: '2027-01-19', kind: 'FUT', token: '4', tradingSymbol: 'CRUDEOILM19JAN27FUT', lotSize: 10, tickSize: 1, exchange: 'MCX' });
+    b.add({ underlying: 'GOLD', expiry: '2027-02-05', kind: 'FUT', token: '5', tradingSymbol: 'GOLD05FEB27FUT', lotSize: 1, tickSize: 1, exchange: 'MCX' });
+    // Indices first, then MCX commodities (GOLD before CRUDEOILM), then shares
+    expect(b.underlyings('', 10).map((u) => u.name)).toEqual(['NIFTY', 'GOLD', 'CRUDEOILM', 'RELIANCE']);
+    // Option expiry (2027-01-15) gets the nearest live future (2027-01-19) attached for ATM centering
+    const ch = b.chain('CRUDEOILM', '2027-01-15')!;
+    expect(ch.fut?.id).toBe('MCX:CRUDEOILM19JAN27FUT');
+    expect(ch.rows[0].ce?.id).toBe('MCX:CRUDEOILM15JAN278550CE');
+    expect(b.resolve('MCX:CRUDEOILM15JAN278550CE')?.exchangeType).toBe(5);
+  });
   it('rejects text that is not a contract', () => {
     for (const t of ['NSE:RELIANCE', 'NFO:NIFTY', 'NFO:NIFTY31FEB25FUT', 'NFO:NIFTY30DEC250CE', 'NFO:30DEC25FUT', '']) expect(parseContractId(t)).toBeNull();
   });

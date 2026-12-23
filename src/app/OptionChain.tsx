@@ -713,8 +713,8 @@ function Chain({ underlying, onBack, onOpenOrders, embedded = false }: { underly
     [],
   );
 
-  // scroll the money strike into the middle once, when its price is first known
-  const spotPx = chain?.spot ? prices.current.get(chain.spot) : undefined;
+  // scroll the money strike into the middle once, when its price is first known (spot for indices/stocks, nearest future for MCX commodities)
+  const spotPx = centreId ? prices.current.get(centreId) : undefined;
   const atm = nearestStrike(rows, spotPx?.ltp);
   useEffect(() => {
     if (scrolled.current || atm < 0) return;
