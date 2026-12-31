@@ -270,7 +270,8 @@ export function createApp(hub: Hub): express.Express {
     noStore(res);
     const sym = req.query.sym;
     if (typeof sym !== 'string') throw new HttpError(400, 'bad_query', 'sym is required');
-    res.json(await hub.quote(hub.identityFromHeaders(req.headers.cookie), sym));
+    const fresh = req.query.fresh === '1' || req.query.fresh === 'true';
+    res.json(await hub.quote(hub.identityFromHeaders(req.headers.cookie), sym, fresh));
   });
 
   // ---- placing orders through one of the visitor's connected broker accounts. Every route needs that login; the hub's TradeService enforces the rest.

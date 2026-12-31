@@ -384,6 +384,13 @@ export const upstoxBroker: BrokerDef = {
     let link: BrokerLink;
     const candles = new UpstoxCandles(ctx, token, (why) => link.onInvalid?.(why), REST_RPS);
     const ltpBucket = new TokenBucket(REST_RPS, 5, ctx.now);
+    const guardBucket = new TokenBucket(REST_RPS, 5, ctx.now);
+    const checkedFoEx = new Set<number>();
+    const isFoEx = (ex: number): boolean => ex === 2 || ex === 4 || ex === 5;
+    const fetchLtp = async (rec: InstrumentRecord, bucket: TokenBucket): Promise<number> => {
+      await bucket.take();
+      return priceOf(await rest(`/v3/market-quote/ltp?instrument_key=${encodeURIComponent(rec.token)}`, 'Upstox price'));
+    };
     const exp = tokenExpiryMs(token, ctx.now());
 
     const authorize = async (): Promise<string> => {
@@ -412,20 +419,29 @@ export const upstoxBroker: BrokerDef = {
       oi: upstoxOiSource(rest, () => ltpBucket.take()),
       ...(exp !== undefined ? { expiresAt: exp } : {}),
       feedNote: UPSTOX_INFO.feedNote,
-      async ltp(rec) {
-        await ltpBucket.take();
-        return priceOf(await rest(`/v3/market-quote/ltp?instrument_key=${encodeURIComponent(rec.token)}`, 'Upstox price'));
-      },
+      ltp: (rec) => fetchLtp(rec, ltpBucket),
       makeUpstream: (events) =>
         new UpstoxStream({
           cfg: ctx.cfg,
           log: ctx.log,
           now: ctx.now,
           authorize,
-          // the first tick of each symbol is checked against Upstox's own quote before it is shown (see priceguard.ts)
-          events: guardEvents(events, { log: ctx.log, now: ctx.now, verify: async (ex, tok) => {
+          // Cash stocks stay guarded against a wrong scale factor. F&O contracts pass every tick straight through with zero hold/drop,
+          // checking only the first contract per F&O exchange in the background.
+          events: guardEvents(events, {
+            log: ctx.log,
+            now: ctx.now,
+            holdFirst: (ex) => !isFoEx(ex),
+            shouldCheck: (ex) => {
+              if (!isFoEx(ex)) return true;
+              if (checkedFoEx.has(ex)) return false;
+              checkedFoEx.add(ex);
+              return true;
+            },
+            shouldBlock: (_ltp, _rest, ex) => !isFoEx(ex),
+            verify: async (ex, tok) => {
               const r = master.byToken(ex, tok);
-              return r ? link.ltp(r) : undefined;
+              return r ? fetchLtp(r, guardBucket) : undefined;
             },
             label: (ex, tok) => master.byToken(ex, tok)?.id ?? tok,
           }),
@@ -433,6 +449,7 @@ export const upstoxBroker: BrokerDef = {
       close() {
         candles.close();
         ltpBucket.close();
+        guardBucket.close();
       },
     };
     return link;

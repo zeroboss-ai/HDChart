@@ -654,8 +654,21 @@ export const kotakBroker: BrokerDef = {
     let link: BrokerLink;
     const candles = new KotakCandles(ctx, () => base, consumerKey, (why) => link.onInvalid?.(why));
     const quoteBucket = new TokenBucket(ctx.cfg.rps, ctx.cfg.burst, ctx.now);
-    // Dedicated bucket for OI so it never sits behind 30+ priceguard `link.ltp()` checks on connect
+    // Separate buckets so OI and stream sanity checks never stall live order LTP lookups or /api/in/quote
     const oiBucket = new TokenBucket(3, 4, ctx.now);
+    const guardBucket = new TokenBucket(ctx.cfg.rps, ctx.cfg.burst, ctx.now);
+    const checkedFoEx = new Set<number>();
+    const fetchLtp = async (rec: InstrumentRecord, bucket: TokenBucket): Promise<number> => {
+      const seg = SEG_NAME[rec.exchangeType];
+      if (!seg) throw new BrokerError('Kotak quotes are available for NSE / BSE shares and NSE / BSE / MCX futures and options only.', 'bad_request');
+      await bucket.take();
+      const sym = encodeURIComponent(`${seg}|${rec.token}`).replace(/%7C/gi, '|');
+      const j = await callJson(ctx.fetchImpl, `${base}/script-details/1.0/quotes/neosymbol/${sym}/all`, { headers: { Authorization: consumerKey }, timeoutMs, what: 'Kotak price' });
+      const v = findLtp(j);
+      if (v === undefined) throw new BrokerError(`Kotak price: ${safeText(detailOf(j) || 'unrecognised response', 120)}`, 'bad_request');
+      return v;
+    };
+    const isFoEx = (ex: number): boolean => ex === 2 || ex === 4 || ex === 5;
     link = {
       broker: 'kotak',
       label: `Kotak Neo · ${ucc}`,
@@ -669,16 +682,7 @@ export const kotakBroker: BrokerDef = {
         true,
       ),
       feedNote: KOTAK_INFO.feedNote,
-      async ltp(rec) {
-        const seg = SEG_NAME[rec.exchangeType];
-        if (!seg) throw new BrokerError('Kotak quotes are available for NSE / BSE shares and NSE / BSE / MCX futures and options only.', 'bad_request');
-        await quoteBucket.take();
-        const sym = encodeURIComponent(`${seg}|${rec.token}`).replace(/%7C/gi, '|');
-        const j = await callJson(ctx.fetchImpl, `${base}/script-details/1.0/quotes/neosymbol/${sym}/all`, { headers: { Authorization: consumerKey }, timeoutMs, what: 'Kotak price' });
-        const v = findLtp(j);
-        if (v === undefined) throw new BrokerError(`Kotak price: ${safeText(detailOf(j) || 'unrecognised response', 120)}`, 'bad_request');
-        return v;
-      },
+      ltp: (rec) => fetchLtp(rec, quoteBucket),
       makeUpstream: (events) =>
         new KotakStream({
           cfg: ctx.cfg,
@@ -687,10 +691,22 @@ export const kotakBroker: BrokerDef = {
           feedUrl: () => feedUrl,
           user: ucc,
           auth: d2.sid as string,
-          // the first tick of each symbol is checked against Kotak's own quote before it is shown (see priceguard.ts)
-          events: guardEvents(events, { log: ctx.log, now: ctx.now, verify: async (ex, tok) => {
+          // Cash stocks stay guarded against a wrong scale factor. F&O contracts pass every tick straight through with zero hold/drop,
+          // checking only the first contract per F&O exchange in the background (so opening a chain never floods REST or stalls orders).
+          events: guardEvents(events, {
+            log: ctx.log,
+            now: ctx.now,
+            holdFirst: (ex) => !isFoEx(ex),
+            shouldCheck: (ex) => {
+              if (!isFoEx(ex)) return true;
+              if (checkedFoEx.has(ex)) return false;
+              checkedFoEx.add(ex);
+              return true;
+            },
+            shouldBlock: (_ltp, _rest, ex) => !isFoEx(ex),
+            verify: async (ex, tok) => {
               const r = master.byToken(ex, tok);
-              return r ? link.ltp(r) : undefined;
+              return r ? fetchLtp(r, guardBucket) : undefined;
             },
             label: (ex, tok) => master.byToken(ex, tok)?.id ?? tok,
           }),
@@ -699,6 +715,7 @@ export const kotakBroker: BrokerDef = {
         candles.close();
         quoteBucket.close();
         oiBucket.close();
+        guardBucket.close();
       },
     };
     return link;

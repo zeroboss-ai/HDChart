@@ -94,6 +94,7 @@ interface PosTicket {
   product: 'DELIVERY' | 'INTRADAY';
   type: 'MARKET' | 'LIMIT';
   limit: string;
+  limitEdited: boolean;
 }
 
 /** Resolve broker symbol IDs only for open positions that the server did not already enrich with `p.sym`. */
@@ -283,6 +284,7 @@ export function LivePositions() {
       product: mapProduct(pos.product),
       type: 'MARKET',
       limit: ltp && ltp > 0 ? roundTick(ltp).toFixed(2) : '',
+      limitEdited: false,
     });
   };
 
@@ -317,14 +319,26 @@ export function LivePositions() {
       if (!st.armed) await tradeApi.arm(true, true, targetId);
       let price: number;
       if (ticket.type === 'LIMIT') {
-        const parsed = Number(ticket.limit);
+        const live = ltpOf(ticket.pos);
+        const raw = !ticket.limitEdited && live && live > 0 ? roundTick(live).toFixed(2) : ticket.limit;
+        const parsed = Number(raw);
         if (!Number.isFinite(parsed) || parsed <= 0) {
           toast('Invalid limit price', 'Enter a limit price above 0.', 'warn', 6000);
           return;
         }
         price = roundTick(parsed);
       } else {
-        const ltp = ltpOf(ticket.pos);
+        const tk = data.india.client.tickOf(symId);
+        let ltp = tk && Date.now() - tk.at <= 3_000 ? ltpOf(ticket.pos) : undefined;
+        if (!ltp || !(ltp > 0)) {
+          try {
+            const q = await data.india.client.json<{ ltp: number }>(`/api/in/quote?sym=${encodeURIComponent(symId)}&fresh=1`);
+            if (Number.isFinite(q.ltp) && q.ltp > 0) ltp = q.ltp;
+          } catch {
+            /* fall back to latest known price below */
+          }
+        }
+        if (!ltp || !(ltp > 0)) ltp = ltpOf(ticket.pos);
         if (!ltp || !(ltp > 0)) {
           toast('No live price', 'Switch to L (Limit) and enter a price.', 'warn', 7000);
           return;
@@ -555,7 +569,7 @@ export function LivePositions() {
                   class={ticket.type === 'LIMIT' ? 'on' : ''}
                   onClick={() => {
                     const ltp = ltpOf(ticket.pos);
-                    setTicket({ ...ticket, type: 'LIMIT', limit: ticket.limit || (ltp ? roundTick(ltp).toFixed(2) : '') });
+                    setTicket({ ...ticket, type: 'LIMIT', limitEdited: false, limit: ltp ? roundTick(ltp).toFixed(2) : '' });
                   }}
                 >
                   L
@@ -605,11 +619,11 @@ export function LivePositions() {
                   step="0.05"
                   min="0.05"
                   class="input sp-limit-in num"
-                  value={ticket.limit}
-                  onInput={(e) => setTicket({ ...ticket, limit: (e.currentTarget as HTMLInputElement).value })}
+                  value={!ticket.limitEdited && ltpOf(ticket.pos) ? roundTick(ltpOf(ticket.pos)!).toFixed(2) : ticket.limit}
+                  onInput={(e) => setTicket({ ...ticket, limitEdited: true, limit: (e.currentTarget as HTMLInputElement).value })}
                 />
                 {ltpOf(ticket.pos) ? (
-                  <button type="button" class="btn sm sp-ltp-btn" onClick={() => setTicket({ ...ticket, limit: roundTick(ltpOf(ticket.pos)!).toFixed(2) })}>
+                  <button type="button" class="btn sm sp-ltp-btn" onClick={() => setTicket({ ...ticket, limitEdited: false, limit: roundTick(ltpOf(ticket.pos)!).toFixed(2) })}>
                     LTP
                   </button>
                 ) : null}

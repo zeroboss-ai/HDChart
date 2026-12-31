@@ -23,6 +23,12 @@ export interface GuardOptions {
   tolerance?: number;
   /** wait this long before checking a symbol again after the quote could not be fetched (default 15 s) */
   retryMs?: number;
+  /** Return false to emit every frame immediately with zero holding or coalescing while checking in the background. */
+  holdFirst?: (exchangeType: number, token: string) => boolean;
+  /** Return false to skip the background REST check for this symbol (frames pass straight through). */
+  shouldCheck?: (exchangeType: number, token: string) => boolean;
+  /** Override whether a mismatch blocks the symbol (default: |ltp / rest - 1| > tolerance). */
+  shouldBlock?: (ltp: number, rest: number, exchangeType: number, token: string) => boolean;
 }
 
 type Entry = { s: 'pending'; held?: ParsedFrame } | { s: 'ok' } | { s: 'bad' } | { s: 'retry'; at: number };
@@ -40,7 +46,7 @@ export function guardEvents(events: UpstreamEvents, o: GuardOptions): Guarded {
   let blocked = 0;
   let closed = false;
 
-  const run = async (key: string, ex: number, tok: string): Promise<void> => {
+  const run = async (key: string, ex: number, tok: string, wasHeld: boolean): Promise<void> => {
     let rest: number | undefined;
     let failed = false;
     try {
@@ -55,21 +61,29 @@ export function guardEvents(events: UpstreamEvents, o: GuardOptions): Guarded {
     if (failed || rest === undefined || !Number.isFinite(rest) || rest <= 0) {
       // cannot verify: let the stream through and look again later
       st.set(key, { s: 'retry', at: now() + retryMs });
-      if (held) events.frame(held);
+      if (wasHeld && held) events.frame(held);
       return;
     }
     if (!held || held.kind !== 'tick') {
       st.delete(key); // nothing to compare yet (only depth arrived): check again on the next tick
       return;
     }
-    if (Math.abs(held.ltp / rest - 1) <= tol) {
+    const diff = Math.abs(held.ltp / rest - 1);
+    if (diff <= tol) {
       st.set(key, { s: 'ok' });
-      events.frame(held);
+      if (wasHeld) events.frame(held);
+      return;
+    }
+    const block = o.shouldBlock ? o.shouldBlock(held.ltp, rest, ex, tok) : true;
+    const name = o.label?.(ex, tok) ?? tok;
+    if (!block) {
+      st.set(key, { s: 'ok' });
+      o.log.warn('stream price drifted from broker quote — kept live', { token: safeText(tok, 40), stream: held.ltp, quote: rest });
+      if (wasHeld) events.frame(held);
       return;
     }
     st.set(key, { s: 'bad' });
     blocked++;
-    const name = o.label?.(ex, tok) ?? tok;
     o.log.warn('stream price disagrees with the broker quote — symbol blocked', { token: safeText(tok, 40), stream: held.ltp, quote: rest });
     events.upstreamError(`Live prices for ${name} do not match the broker's own quote (${held.ltp} vs ${rest}), so they were blocked instead of drawn.`);
   };
@@ -83,13 +97,27 @@ export function guardEvents(events: UpstreamEvents, o: GuardOptions): Guarded {
       const e = st.get(key);
       if (e?.s === 'ok') return events.frame(f);
       if (e?.s === 'bad') return;
+      const hold = o.holdFirst ? o.holdFirst(f.exchangeType, f.token) : true;
+      if (!hold) {
+        events.frame(f); // pass every tick/depth straight through with zero wait or coalescing
+        if (e?.s === 'pending') return;
+        if (e?.s === 'retry' && now() < e.at) return;
+        if (f.kind !== 'tick') return;
+        if (o.shouldCheck && !o.shouldCheck(f.exchangeType, f.token)) {
+          st.set(key, { s: 'ok' });
+          return;
+        }
+        st.set(key, { s: 'pending', held: f });
+        void run(key, f.exchangeType, f.token, false);
+        return;
+      }
       if (e?.s === 'pending') {
         if (f.kind === 'tick') e.held = f; // keep only the newest
         return;
       }
       if (e?.s === 'retry' && now() < e.at) return events.frame(f);
       st.set(key, { s: 'pending', held: f.kind === 'tick' ? f : undefined });
-      void run(key, f.exchangeType, f.token);
+      void run(key, f.exchangeType, f.token, true);
     },
     state(s, d) {
       if (s === 'down') closed = true;

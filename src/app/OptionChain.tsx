@@ -50,7 +50,7 @@ export interface BasketLeg {
   lot: number;
   lots: number;
 }
-const DEFAULT_SPAN = 6;
+const DEFAULT_SPAN = 30;
 const BASKET_LOT_OPTS = [1, 2, 3, 4, 5, 10] as const;
 const roundTick = (n: number, tick = 0.05): number => Number((Math.round(n / tick) * tick).toFixed(2));
 const legSymbol = (id: string, under: string, expiry: string, strike: number, right: 'CE' | 'PE'): string => {
@@ -67,11 +67,77 @@ export function useBasket(chain: { underlying: string; expiry: string } | null, 
   const [basketType, setBasketType] = useState<'MARKET' | 'LIMIT'>('MARKET');
   const [basketLimits, setBasketLimits] = useState<Record<string, string>>({});
   const [executing, setExecuting] = useState(false);
+  const [, bumpPx] = useState(0);
+  const livePxRef = useRef(new Map<string, Px & { at: number }>());
+  const dirtyLimitsRef = useRef(new Set<string>());
+  const rafRef = useRef<number | null>(null);
+
+  const schedulePxBump = (): void => {
+    if (rafRef.current !== null) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      bumpPx((n) => n + 1);
+    });
+  };
+
+  const closeBasketPopup = (): void => {
+    setBasketOpen(false);
+    setBasketLimits({});
+    dirtyLimitsRef.current.clear();
+  };
 
   const resetBasket = (): void => {
     setBasket(new Map());
-    setBasketOpen(false);
-    setBasketLimits({});
+    closeBasketPopup();
+  };
+
+  const fetchFreshQuote = async (id: string): Promise<number | undefined> => {
+    const started = Date.now();
+    try {
+      const r = await data.india.client.json<{ ltp: number }>(`/api/in/quote?sym=${encodeURIComponent(id)}&fresh=1`);
+      if (!Number.isFinite(r.ltp) || r.ltp <= 0) return undefined;
+      const cur = livePxRef.current.get(id);
+      if (!cur || cur.at < started) {
+        livePxRef.current.set(id, { ltp: r.ltp, pc: cur?.pc, at: Date.now() });
+        schedulePxBump();
+      }
+      return livePxRef.current.get(id)?.ltp;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const basketIdsKey = [...basket.keys()].sort().join('|');
+  useEffect(() => {
+    if (!basketIdsKey) return;
+    const ids = basketIdsKey.split('|').filter(Boolean);
+    const offs: (() => void)[] = [];
+    for (const id of ids) {
+      offs.push(
+        data.india.client.subscribeTicks(id, (t) => {
+          livePxRef.current.set(id, { ltp: t.ltp, pc: t.pc, at: Date.now() });
+          schedulePxBump();
+        }),
+      );
+      const cur = livePxRef.current.get(id);
+      if (!cur || Date.now() - cur.at > 2_000) void fetchFreshQuote(id);
+    }
+    return () => {
+      for (const off of offs) off();
+    };
+  }, [basketIdsKey]);
+
+  useEffect(
+    () => () => {
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+    },
+    [],
+  );
+
+  const freshPxOf = (l: BasketLeg): Px | undefined => {
+    const live = livePxRef.current.get(l.id);
+    if (live && live.ltp > 0) return { ltp: live.ltp, pc: live.pc };
+    return pxOf(l.id, l.strike, l.right);
   };
   const toggleBasketLeg = (leg: ChainLeg, right: 'CE' | 'PE', strike: number, orderSide: 'BUY' | 'SELL'): void => {
     setBasket((prev) => {
@@ -98,6 +164,7 @@ export function useBasket(chain: { underlying: string; expiry: string } | null, 
       if (next.size === 0) setBasketOpen(false);
       return next;
     });
+    dirtyLimitsRef.current.delete(id);
     setBasketLimits((prev) => {
       if (!(id in prev)) return prev;
       const copy = { ...prev };
@@ -111,34 +178,29 @@ export function useBasket(chain: { underlying: string; expiry: string } | null, 
   const basketBuyCount = basketList.filter((l) => l.side === 'BUY').length;
   const basketSellCount = basketList.filter((l) => l.side === 'SELL').length;
 
-  const seedBasketLimits = (legs: BasketLeg[]): void => {
-    setBasketLimits((prev) => {
-      const next = { ...prev };
-      let changed = false;
-      for (const l of legs) {
-        if (next[l.id] !== undefined && next[l.id] !== '') continue;
-        const ltp = pxOf(l.id, l.strike, l.right)?.ltp;
-        if (ltp && ltp > 0) {
-          next[l.id] = roundTick(ltp).toFixed(2);
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
-    });
-  };
   const openBasketPopup = (): void => {
     if (basketList.length === 0) return;
-    if (basketType === 'LIMIT') seedBasketLimits(basketOrdered);
+    setBasketLimits({});
+    dirtyLimitsRef.current.clear();
+    for (const l of basketOrdered) {
+      const cur = livePxRef.current.get(l.id);
+      if (!cur || Date.now() - cur.at > 2_000) void fetchFreshQuote(l.id);
+    }
     setBasketOpen(true);
   };
   const switchBasketType = (next: 'MARKET' | 'LIMIT'): void => {
     setBasketType(next);
-    if (next === 'LIMIT') seedBasketLimits(basketOrdered);
+    if (next === 'LIMIT') {
+      setBasketLimits({});
+      dirtyLimitsRef.current.clear();
+    }
   };
   const limitValueOf = (l: BasketLeg): string => {
-    const raw = basketLimits[l.id];
-    if (raw !== undefined) return raw;
-    const ltp = pxOf(l.id, l.strike, l.right)?.ltp;
+    if (dirtyLimitsRef.current.has(l.id)) {
+      const raw = basketLimits[l.id];
+      if (raw !== undefined) return raw;
+    }
+    const ltp = freshPxOf(l)?.ltp;
     return ltp && ltp > 0 ? roundTick(ltp).toFixed(2) : '';
   };
 
@@ -147,7 +209,7 @@ export function useBasket(chain: { underlying: string; expiry: string } | null, 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        setBasketOpen(false);
+        closeBasketPopup();
       }
     };
     document.addEventListener('keydown', onKey, true);
@@ -160,7 +222,7 @@ export function useBasket(chain: { underlying: string; expiry: string } | null, 
     if (activeMode === 'paper') {
       const items = [];
       for (const l of basketOrdered) {
-        const ltp = pxOf(l.id, l.strike, l.right)?.ltp;
+        const ltp = freshPxOf(l)?.ltp;
         let orderPx = 0;
         if (basketType === 'LIMIT') {
           const parsed = Number(limitValueOf(l));
@@ -214,7 +276,9 @@ export function useBasket(chain: { underlying: string; expiry: string } | null, 
           }
           sendPx = roundTick(parsed);
         } else {
-          const ltp = pxOf(l.id, l.strike, l.right)?.ltp;
+          const cur = livePxRef.current.get(l.id);
+          let ltp = cur && Date.now() - cur.at <= 3_000 ? cur.ltp : await fetchFreshQuote(l.id);
+          if (!ltp || !(ltp > 0)) ltp = freshPxOf(l)?.ltp;
           if (!ltp || !(ltp > 0)) {
             errors.push(`${strikeLabel(l.strike)} ${l.right}: no price`);
             continue;
@@ -287,7 +351,7 @@ export function useBasket(chain: { underlying: string; expiry: string } | null, 
             </div>
             <div class="sp-sub">BUY legs execute first for hedge margin benefit.</div>
           </div>
-          <button type="button" class="ibtn sp-close" aria-label="Close" data-testid="basket-pop-close" onClick={() => setBasketOpen(false)}>
+          <button type="button" class="ibtn sp-close" aria-label="Close" data-testid="basket-pop-close" onClick={closeBasketPopup}>
             <X size={16} />
           </button>
         </div>
@@ -364,7 +428,7 @@ export function useBasket(chain: { underlying: string; expiry: string } | null, 
 
         <div class="sp-legs">
           {basketOrdered.map((l) => {
-            const ltp = pxOf(l.id, l.strike, l.right)?.ltp;
+            const ltp = freshPxOf(l)?.ltp;
             const symTxt = legSymbol(l.id, chain.underlying, chain.expiry, l.strike, l.right);
             return (
               <div key={l.id} class="sp-leg" data-testid={`basket-leg-${l.id}`}>
@@ -439,13 +503,24 @@ export function useBasket(chain: { underlying: string; expiry: string } | null, 
                       value={limitValueOf(l)}
                       data-testid={`basket-limit-${l.id}`}
                       disabled={executing}
-                      onInput={(e) => setBasketLimits((prev) => ({ ...prev, [l.id]: (e.currentTarget as HTMLInputElement).value }))}
+                      onInput={(e) => {
+                        dirtyLimitsRef.current.add(l.id);
+                        setBasketLimits((prev) => ({ ...prev, [l.id]: (e.currentTarget as HTMLInputElement).value }));
+                      }}
                     />
                     {ltp && ltp > 0 ? (
                       <button
                         type="button"
                         class="btn sm sp-ltp-btn"
-                        onClick={() => setBasketLimits((prev) => ({ ...prev, [l.id]: roundTick(ltp).toFixed(2) }))}
+                        onClick={() => {
+                          dirtyLimitsRef.current.delete(l.id);
+                          setBasketLimits((prev) => {
+                            if (!(l.id in prev)) return prev;
+                            const copy = { ...prev };
+                            delete copy[l.id];
+                            return copy;
+                          });
+                        }}
                       >
                         LTP
                       </button>
@@ -585,7 +660,7 @@ function Chain({ underlying, onBack, onOpenOrders, embedded = false }: { underly
   const centreRef = useRef(-1);
   const rowsRef = useRef<ChainRow[]>([]);
   const spanRef = useRef<number>(DEFAULT_SPAN);
-  const refresh = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refresh = useRef<number | null>(null);
   const scrolled = useRef(false);
   const tableRef = useRef<HTMLDivElement>(null);
 
@@ -621,11 +696,11 @@ function Chain({ underlying, onBack, onOpenOrders, embedded = false }: { underly
   const { oi, problem: oiProblem, retry: oiRetry } = useOiFeed(chain, () => (centreId ? prices.current.get(centreId)?.ltp : undefined), centrePx !== undefined);
 
   const redraw = (): void => {
-    if (refresh.current) return;
-    refresh.current = setTimeout(() => {
+    if (refresh.current !== null) return;
+    refresh.current = requestAnimationFrame(() => {
       refresh.current = null;
       bump((n) => n + 1);
-    }, 200);
+    });
   };
 
   const noteCentrePrice = (px: number): void => {
@@ -687,7 +762,7 @@ function Chain({ underlying, onBack, onOpenOrders, embedded = false }: { underly
     () => () => {
       for (const off of subs.current.values()) off();
       subs.current.clear();
-      if (refresh.current) clearTimeout(refresh.current);
+      if (refresh.current !== null) cancelAnimationFrame(refresh.current);
     },
     [],
   );

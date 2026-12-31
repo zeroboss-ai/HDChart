@@ -247,7 +247,7 @@ export const DEFAULT_LIMITS: HubLimits = {
   unlockPerMin: 10,
   unlockGlobalFailPerMin: 60,
   maxSockets: 1000,
-  maxSubsPerSocket: 60,
+  maxSubsPerSocket: 250,
   maxMsgBytes: 4096,
   maxBodyBytes: 4096,
   msgPerSec: 50,

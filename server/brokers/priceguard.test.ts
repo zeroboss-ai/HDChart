@@ -132,4 +132,40 @@ describe('price guard', () => {
     expect(states).toEqual(['connected', 'down']);
     expect(frames).toHaveLength(0); // the feed was closed while the check was running: nothing is emitted afterwards
   });
+
+  it('passes every F&O tick straight through without holding, coalescing, duplicating, or blocking when holdFirst and shouldBlock return false', async () => {
+    let resolve!: (v: number) => void;
+    const calls: string[] = [];
+    const frames: ParsedFrame[] = [];
+    const errors: string[] = [];
+    const events: UpstreamEvents = { frame: (f) => frames.push(f), state: () => {}, authFailed: () => {}, upstreamError: (m) => errors.push(m) };
+    const checked = new Set<number>();
+    const g = guardEvents(events, {
+      verify: (_e, t) => {
+        calls.push(t);
+        return new Promise((r) => (resolve = r));
+      },
+      log: silentLogger,
+      holdFirst: (ex) => ex !== 2,
+      shouldCheck: (ex) => {
+        if (ex !== 2) return true;
+        if (checked.has(ex)) return false;
+        checked.add(ex);
+        return true;
+      },
+      shouldBlock: (_ltp, _rest, ex) => ex !== 2,
+    });
+    g.frame(tick('OPT1', 30, 2));
+    g.frame(tick('OPT1', 28, 2));
+    g.frame(tick('OPT1', 27, 2));
+    g.frame(tick('OPT2', 12, 2));
+    expect(frames.map((f) => (f as { ltp: number }).ltp)).toEqual([30, 28, 27, 12]);
+    expect(calls).toEqual(['OPT1']);
+    resolve(10); // > 25% drift: must NOT block or duplicate OPT1
+    await flush();
+    g.frame(tick('OPT1', 26, 2));
+    expect(frames.map((f) => (f as { ltp: number }).ltp)).toEqual([30, 28, 27, 12, 26]);
+    expect(errors).toHaveLength(0);
+    expect(g.blocked).toBe(0);
+  });
 });

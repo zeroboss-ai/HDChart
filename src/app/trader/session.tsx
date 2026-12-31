@@ -18,8 +18,8 @@ import { problemOf, useOiFeed, type Problem } from '../fnoShared';
 import type { Px } from '../OptionChain';
 import { loadUnder, saveUnder, traderOrder, traderReview } from './state';
 
-const DEFAULT_SPAN = 6;
-export const SPANS = [4, 6, 10] as const;
+const DEFAULT_SPAN = 30;
+export const SPANS = [6, 12, 20, 30] as const;
 
 export interface TraderData {
   panel: PanelState;
@@ -85,7 +85,7 @@ export function TraderSession({ children }: { children: ComponentChildren }) {
   const centreRef = useRef(-1);
   const rowsRef = useRef<readonly ChainRow[]>([]);
   const spanRef = useRef<number>(DEFAULT_SPAN);
-  const refresh = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refresh = useRef<number | null>(null);
   const wantChart = useRef(true); // the chart should show the underlying once (on arriving, and after picking another one here)
 
   spanRef.current = span;
@@ -126,11 +126,11 @@ export function TraderSession({ children }: { children: ComponentChildren }) {
   }, [chain, sym]);
 
   const redraw = (): void => {
-    if (refresh.current) return;
-    refresh.current = setTimeout(() => {
+    if (refresh.current !== null) return;
+    refresh.current = requestAnimationFrame(() => {
       refresh.current = null;
       bump((n) => n + 1);
-    }, 200);
+    });
   };
   const noteCentrePrice = (price: number): void => {
     const c = nextCentre(centreRef.current, nearestStrike(rowsRef.current as ChainRow[], price), spanRef.current);
@@ -192,7 +192,7 @@ export function TraderSession({ children }: { children: ComponentChildren }) {
     () => () => {
       for (const off of subs.current.values()) off();
       subs.current.clear();
-      if (refresh.current) clearTimeout(refresh.current);
+      if (refresh.current !== null) cancelAnimationFrame(refresh.current);
     },
     [],
   );

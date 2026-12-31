@@ -395,12 +395,14 @@ export class Hub implements ClientHost {
     }
   }
 
-  async quote(id: Identity, sym: string): Promise<QuoteResponse> {
+  async quote(id: Identity, sym: string, fresh = false): Promise<QuoteResponse> {
     const rec = this.resolveSym(sym, id);
     const a: FeedAccess = isPublicOnlyId(sym) ? { state: 'ready', pub: true } : this.needReady(id);
     const key = `${a.pub ? 'yahoo' : a.personal ? a.personal.link.broker : 'angel'}|${rec.id}`;
-    const hit = this.quotes.get(key);
-    if (hit) return hit;
+    if (!fresh) {
+      const hit = this.quotes.get(key);
+      if (hit) return hit;
+    }
     try {
       let ltp: number;
       if (a.pub) {
