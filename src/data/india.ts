@@ -190,6 +190,8 @@ export class HubClient {
   private readonly loc: { protocol: string; host: string } | undefined;
   private socket: ReconnectingSocket;
   private tickSubs = new Map<string, Set<(t: IndiaTick) => void>>();
+  private tickModes = new Map<string, 'ltp' | 'quote'>();
+  private tickCbModes = new Map<(t: IndiaTick) => void, 'ltp' | 'quote'>();
   private depthSubs = new Map<string, Set<(d: DepthSnapshot) => void>>();
   private lastVol = new Map<string, number>();
   private symTicks = new Map<string, { at: number; ts: number }>();
@@ -386,13 +388,18 @@ export class HubClient {
     return res.connected;
   }
 
-  subscribeTicks(sym: string, cb: (t: IndiaTick) => void): Unsubscribe {
+  subscribeTicks(sym: string, cb: (t: IndiaTick) => void, mode: 'ltp' | 'quote' = 'quote'): Unsubscribe {
     let set = this.tickSubs.get(sym);
     if (!set) {
       set = new Set();
       this.tickSubs.set(sym, set);
+      this.tickModes.set(sym, mode);
+      this.send({ op: 'sub', id: sym, sym, mode });
+    } else if (mode === 'quote' && this.tickModes.get(sym) !== 'quote') {
+      this.tickModes.set(sym, 'quote');
       this.send({ op: 'sub', id: sym, sym, mode: 'quote' });
     }
+    this.tickCbModes.set(cb, mode);
     set.add(cb);
     this.socket.start();
     if (!this.session) void this.refreshSession();
@@ -400,12 +407,17 @@ export class HubClient {
       const s = this.tickSubs.get(sym);
       if (!s) return;
       s.delete(cb);
+      this.tickCbModes.delete(cb);
       if (s.size === 0) {
         this.tickSubs.delete(sym);
+        this.tickModes.delete(sym);
         this.lastVol.delete(sym);
         this.symTicks.delete(sym);
         this.send({ op: 'unsub', id: sym });
         this.emit();
+      } else if (this.tickModes.get(sym) === 'quote' && ![...s].some((fn) => this.tickCbModes.get(fn) === 'quote')) {
+        this.tickModes.set(sym, 'ltp');
+        this.send({ op: 'sub', id: sym, sym, mode: 'ltp' });
       }
     };
   }
@@ -473,7 +485,7 @@ export class HubClient {
       case 'hello':
         this.session = m.session;
         this.sessionError = false;
-        for (const sym of this.tickSubs.keys()) this.send({ op: 'sub', id: sym, sym, mode: 'quote' });
+        for (const sym of this.tickSubs.keys()) this.send({ op: 'sub', id: sym, sym, mode: this.tickModes.get(sym) ?? 'quote' });
         for (const sym of this.depthSubs.keys()) this.send({ op: 'sub', id: sym + '#d', sym, mode: 'depth' });
         this.emit();
         break;

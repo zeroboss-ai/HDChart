@@ -183,7 +183,7 @@ export function TraderSession({ children }: { children: ComponentChildren }) {
           prices.current.set(id, { ltp: t.ltp, pc: t.pc });
           if (id === centreId) noteCentrePrice(t.ltp);
           redraw();
-        }),
+        }, 'ltp'),
       );
     }
   }, [wantedKey]);

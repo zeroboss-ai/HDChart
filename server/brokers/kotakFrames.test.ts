@@ -16,6 +16,7 @@ describe('Kotak packets', () => {
   it('uses each exchange\'s own divider and falls back to 100 when the login reply did not list it', () => {
     expect(decodePacket(encodeMini({ exchangeId: 7, token: 1, ltp: 835000 }), DIV)).toMatchObject({ exchange: 'bse_cd', ltp: 83.5 });
     expect(decodePacket(encodeMini({ exchangeId: 5, token: 1, ltp: 123450 }), new Map())).toMatchObject({ exchange: 'bse_cm', ltp: 123450 / DEFAULT_DIVIDER });
+    expect(decodePacket(encodeMini({ exchangeId: 12, token: 88001, ltp: 41225 }), new Map([[12, 100]]), new Map([[12, 'bse_fo']]))).toMatchObject({ exchange: 'bse_fo', token: '88001', ltp: 412.25 });
   });
 
   it('round-trips a quote packet with five-level depth, buy rows then sell rows', () => {

@@ -460,7 +460,7 @@ export function kotakOiSource(
   useOptionChain = false,
 ): OiSource {
   const BATCH = 40;
-  let chainCooldownUntil = 0;
+  const chainCooldownBySeg = new Map<string, number>();
   return {
     maxContracts: 161,
     async read(req) {
@@ -477,18 +477,18 @@ export function kotakOiSource(
         wanted.set(r.token, r.id);
       }
       if (keys.length === 0) return out;
-      if (useOptionChain && req.underlying && req.expiry && Date.now() >= chainCooldownUntil) {
+      if (useOptionChain && req.underlying && req.expiry && Date.now() >= (chainCooldownBySeg.get(segOpt) ?? 0)) {
         try {
           await take();
           const qs = new URLSearchParams({ exchange: segOpt, underlying: req.underlying, expiry: req.expiry, instrument_type: 'option', count: '40' });
           const j = await get(`/market-data/1.0/watchlist/option-chain?${qs.toString()}`, 'Kotak option chain OI');
           const parsed = parseKotakOptionChain(j, wanted);
           if (parsed.size > 0) return parsed;
-          chainCooldownUntil = Date.now() + 5 * 60_000;
+          chainCooldownBySeg.set(segOpt, Date.now() + 5 * 60_000);
         } catch (e) {
           if (e instanceof BrokerError && e.kind === 'auth') throw e;
-          // Endpoint unavailable on this Kotak account/host: avoid hammering it on every poll, fall back to quotes immediately
-          if (e instanceof BrokerError && (e.kind === 'bad_request' || e.status === 404)) chainCooldownUntil = Date.now() + 5 * 60_000;
+          // Endpoint unavailable on this segment/host: avoid hammering it on every poll without affecting other segments
+          if (e instanceof BrokerError && (e.kind === 'bad_request' || e.status === 404)) chainCooldownBySeg.set(segOpt, Date.now() + 5 * 60_000);
         }
       }
       for (const part of chunk(keys, BATCH)) {

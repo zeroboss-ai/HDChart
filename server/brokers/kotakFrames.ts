@@ -77,13 +77,13 @@ function cstr(b: Buffer, o: number, len: number): string {
 }
 
 /** Decode one packet. Returns null for packets we do not use (status messages, auction data) and for anything malformed. */
-export function decodePacket(p: Buffer, dividers: ReadonlyMap<number, number>): KotakMsg | null {
+export function decodePacket(p: Buffer, dividers: ReadonlyMap<number, number>, exchangeNames?: ReadonlyMap<number, string>): KotakMsg | null {
   if (p.length < HEADER_SIZE) return null;
   const length = p.readUInt16LE(0);
   const code = p.readUInt16LE(2);
-  const exchangeId = p.readInt8(4);
+  const exchangeId = p.readUInt8(4);
   const level = p.readUInt8(5);
-  const exchange = EXCHANGE_NAMES[exchangeId] ?? String(exchangeId);
+  const exchange = exchangeNames?.get(exchangeId) ?? EXCHANGE_NAMES[exchangeId] ?? String(exchangeId);
   const div = dividers.get(exchangeId) || DEFAULT_DIVIDER;
   if (code === MSG_MARKET_OPEN || code === MSG_MARKET_CLOSE || code === MSG_MARKET_STATUS || code === MSG_CAS_CHANGE) return null;
 

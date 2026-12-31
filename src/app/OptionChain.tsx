@@ -117,7 +117,7 @@ export function useBasket(chain: { underlying: string; expiry: string } | null, 
         data.india.client.subscribeTicks(id, (t) => {
           livePxRef.current.set(id, { ltp: t.ltp, pc: t.pc, at: Date.now() });
           schedulePxBump();
-        }),
+        }, 'ltp'),
       );
       const cur = livePxRef.current.get(id);
       if (!cur || Date.now() - cur.at > 2_000) void fetchFreshQuote(id);
@@ -753,7 +753,7 @@ function Chain({ underlying, onBack, onOpenOrders, embedded = false }: { underly
           prices.current.set(id, { ltp: t.ltp, pc: t.pc });
           if (id === centreId) noteCentrePrice(t.ltp);
           redraw();
-        }),
+        }, 'ltp'),
       );
     }
   }, [wantedKey]);

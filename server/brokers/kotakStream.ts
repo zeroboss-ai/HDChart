@@ -68,6 +68,9 @@ export class KotakStream extends LiveStream {
   /** lower-case index name → (seg, token as subscribed), for index packets (they carry a name, not our token) */
   private readonly indexByName = new Map<string, { seg: string; token: string }>();
   private readonly dividers = new Map<number, number>();
+  /** exchangeId -> segment name learned directly from Kotak's 1117/1119 login reply (overrides hardcoded table) */
+  private readonly exchangeNames = new Map<number, string>();
+  private readonly warnedUnrouted = new Set<string>();
   private authed = false;
   private authTimer: NodeJS.Timeout | null = null;
   private warnedText = false;
@@ -83,6 +86,8 @@ export class KotakStream extends LiveStream {
   protected onOpen(): void {
     this.authed = false;
     this.dividers.clear();
+    this.exchangeNames.clear();
+    this.warnedUnrouted.clear();
     this.send(
       JSON.stringify({
         user: this.opts.user,
@@ -190,7 +195,7 @@ export class KotakStream extends LiveStream {
     for (const p of splitBatch(buf)) {
       let m: KotakMsg | null;
       try {
-        m = decodePacket(p, this.dividers);
+        m = decodePacket(p, this.dividers, this.exchangeNames);
       } catch {
         this.bad('packet decode failed', p.length);
         continue;
@@ -217,17 +222,21 @@ export class KotakStream extends LiveStream {
         return;
       }
       const ex = j.exchanges && typeof j.exchanges === 'object' ? (j.exchanges as Record<string, unknown>) : {};
+      const mapped: Record<string, string> = {};
       for (const [name, info] of Object.entries(ex)) {
         if (!info || typeof info !== 'object') continue;
         const o = info as { value?: unknown; divider?: unknown };
         const id = typeof o.value === 'number' ? o.value : undefined;
         const div = typeof o.divider === 'number' && o.divider > 0 ? o.divider : DEFAULT_DIVIDER;
-        if (id !== undefined) this.dividers.set(id, div);
-        void name;
+        if (id !== undefined) {
+          this.dividers.set(id, div);
+          this.exchangeNames.set(id, name.trim().toLowerCase());
+          mapped[name] = `${id}:${div}`;
+        }
       }
       this.authed = true;
       this.clearAuthTimer();
-      this.o.log.info('Kotak feed authenticated', { exchanges: this.dividers.size });
+      this.o.log.info('Kotak feed authenticated', { exchanges: this.dividers.size, map: JSON.stringify(mapped) });
       this.resubscribeAll();
       return;
     }
@@ -264,7 +273,13 @@ export class KotakStream extends LiveStream {
       return;
     }
     const exchangeType = this.route.get(`${m.exchange}|${m.token}`);
-    if (exchangeType === undefined || m.ltp <= 0) return;
+    if (exchangeType === undefined || m.ltp <= 0) {
+      if (exchangeType === undefined && m.ltp > 0 && !this.warnedUnrouted.has(m.exchange)) {
+        this.warnedUnrouted.add(m.exchange);
+        this.o.log.warn('Kotak feed packet did not match any subscribed route', { exchange: m.exchange, token: safeText(m.token, 20), kind: m.kind });
+      }
+      return;
+    }
     const base = { exchangeType, token: m.token, seq: 0, exchTsMs: tickTime(m.lastTradeTime, now) };
     if (m.kind === 'mini') {
       const t: TickFrame = { ...base, kind: 'tick', mode: 1, ltp: m.ltp };

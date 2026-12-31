@@ -312,13 +312,14 @@ function levels(ls: DepthLevel[]): [number, number, number][] {
 
 function tickMsg(sym: string, f: TickFrame, ts: number, withQuote: boolean): ServerMsg {
   const m: Extract<ServerMsg, { type: 'tick' }> = { type: 'tick', sym, ltp: f.ltp, ts };
+  // Include previous close on lite ticks too so option chains can use subscribeScripsLite (54 B) and still show % change.
+  if (f.close !== undefined) m.pc = f.close;
   if (withQuote) {
     if (f.volume !== undefined) m.vol = f.volume;
     if (f.lastQty !== undefined) m.lastQty = f.lastQty;
     if (f.open !== undefined) m.o = f.open;
     if (f.high !== undefined) m.h = f.high;
     if (f.low !== undefined) m.l = f.low;
-    if (f.close !== undefined) m.pc = f.close;
     if (f.avgPrice !== undefined) m.avg = f.avgPrice;
   }
   return m;
