@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "HD Chart \u2014 premium multi-market charting terminal (crypto + Indian markets)",
+  "description": "HD Chart — premium multi-market charting terminal (crypto + Indian markets)",
   "engines": {
     "node": ">=22"
   },
@@ -34,6 +34,8 @@
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",
     "@fontsource-variable/jetbrains-mono": "^5.3.0",
+    "@fontsource/ibm-plex-mono": "^6.0.2",
+    "@fontsource/ibm-plex-sans": "^6.0.2",
     "@preact/signals": "^2.11.4",
     "compression": "^1.8.2",
     "express": "^5.3.0",

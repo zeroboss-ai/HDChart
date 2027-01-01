@@ -141,16 +141,16 @@ export function readPalette(): Palette {
   const dataset: DOMStringMap = typeof document !== 'undefined' ? document.documentElement.dataset : {};
   const v = (name: string, fallback: string) => (cs?.getPropertyValue(name).trim() || fallback);
   return {
-    bg: v('--chart-bg', '#0d1119'),
-    grid: v('--chart-grid', 'rgba(255,255,255,0.05)'),
-    text: v('--chart-text', '#8b97ad'),
-    up: v('--up', '#26d9a0'),
-    down: v('--down', '#f0626f'),
-    crosshair: v('--crosshair', '#6b7894'),
-    border: v('--border', '#1e2636'),
-    accent: v('--accent', '#2ee6b0'),
-    panel: v('--panel', '#121722'),
-    warn: v('--warn', '#f5b942'),
+    bg: v('--chart-bg', '#050505'),
+    grid: v('--chart-grid', 'rgba(255,255,255,0.055)'),
+    text: v('--chart-text', '#8b94a3'),
+    up: v('--up', '#34d399'),
+    down: v('--down', '#f87171'),
+    crosshair: v('--crosshair', '#5a6373'),
+    border: v('--border', '#1f1f1f'),
+    accent: v('--accent', '#60a5fa'),
+    panel: v('--panel', '#0a0a0a'),
+    warn: v('--warn', '#fbbf24'),
     gridV: dataset.grid === undefined || dataset.grid === 'both' || dataset.grid === 'vert',
     gridH: dataset.grid === undefined || dataset.grid === 'both' || dataset.grid === 'horz',
   };

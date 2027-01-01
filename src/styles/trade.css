@@ -27,8 +27,8 @@
 .trade-row { display: flex; gap: 8px; align-items: center; } .trade-row.wrap { flex-wrap: wrap; } .trade-row.end { justify-content: flex-end; }
 .trade-row .input { flex: 1; min-width: 0; }
 .trade-go { height: 38px; font-weight: 800; font-size: calc(14px * var(--ts, 1)); }
-.trade-go.buy { background: var(--up); color: #04110d; border-color: transparent; }
-.trade-go.sell { background: var(--down); color: #fff; border-color: transparent; }
+.trade-go.buy { background: var(--up); color: var(--on-up); border-color: transparent; }
+.trade-go.sell { background: var(--down); color: var(--on-down); border-color: transparent; }
 .trade-go[disabled] { opacity: 0.4; }
 
 .trade-step { display: flex; flex-direction: column; gap: 7px; padding: 9px 0; border-top: 1px solid var(--border); }
