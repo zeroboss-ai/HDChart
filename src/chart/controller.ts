@@ -44,6 +44,7 @@ import { FootprintPrimitive } from './orderflow/footprintPrimitive';
 import { HeatmapPrimitive } from './orderflow/heatmapPrimitive';
 import { VolumeProfilePrimitive } from './orderflow/volumeProfilePrimitive';
 import { roundToStep } from '../analytics/helpers';
+import { isPhone } from '../app/phone';
 
 export interface LegendValue {
   title: string;
@@ -698,8 +699,10 @@ export class ChartController {
     if (n > 0 && (this.firstLoad || resetView)) {
       this.firstLoad = false;
       const ts = this.chart.timeScale();
-      const bars = this.chartType === 'footprint' ? 14 : 140; // footprint cells need wide bars
-      ts.setVisibleLogicalRange({ from: Math.max(0, n - bars), to: n - 1 + (this.chartType === 'footprint' ? 2 : 10) });
+      const phone = isPhone();
+      const bars = this.chartType === 'footprint' ? 14 : phone ? 60 : 140; // footprint cells need wide bars; phones need fewer bars to stay readable
+      const rightPad = this.chartType === 'footprint' ? 2 : phone ? 5 : 10;
+      ts.setVisibleLogicalRange({ from: Math.max(0, n - bars), to: n - 1 + rightPad });
     }
     this.syncReplayInfo();
     this.tickCountdown();
